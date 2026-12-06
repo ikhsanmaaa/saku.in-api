@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -28,13 +29,17 @@ import com.ikhsan.securepaywallet.auth.session.interceptor.SessionActivityInterc
 import com.ikhsan.securepaywallet.auth.session.service.SessionService;
 import com.ikhsan.securepaywallet.common.config.SecurityConfig;
 import com.ikhsan.securepaywallet.common.config.WebMvcConfig;
+import com.ikhsan.securepaywallet.common.exception.GlobalExceptionHandler;
 import com.ikhsan.securepaywallet.transaction.dto.res.TransactionResponse;
+import com.ikhsan.securepaywallet.transaction.service.IdempotencyService;
+import com.ikhsan.securepaywallet.transaction.service.IdempotencyService.IdempotentResult;
 import com.ikhsan.securepaywallet.transaction.service.TransactionService;
 
 @ActiveProfiles("test")
 @WebMvcTest(controllers = TransactionController.class)
 @ContextConfiguration(classes = {
         TransactionController.class,
+        GlobalExceptionHandler.class,
         SecurityConfig.class,
         WebMvcConfig.class,
         JwtAuthenticationFilter.class,
@@ -47,6 +52,8 @@ import com.ikhsan.securepaywallet.transaction.service.TransactionService;
 })
 class TransactionControllerWebMvcTest {
 
+    private static final String VALID_IDEM_KEY = "idem-key-12345678";
+
     @Autowired
     private MockMvc mockMvc;
 
@@ -57,11 +64,15 @@ class TransactionControllerWebMvcTest {
     private TransactionService transactionService;
 
     @MockitoBean
+    private IdempotencyService idempotencyService;
+
+    @MockitoBean
     private SessionService sessionService;
 
     @Test
     void topUp_shouldReturnUnauthorized_whenNoToken() throws Exception {
         mockMvc.perform(post("/api/transactions/topup")
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":100000.00}"))
                 .andExpect(status().isUnauthorized());
@@ -86,19 +97,72 @@ class TransactionControllerWebMvcTest {
                 .createdAt(Instant.now())
                 .build();
 
-        when(transactionService.topUp(eq(userId), any())).thenReturn(response);
+        when(idempotencyService.execute(eq(userId), eq(VALID_IDEM_KEY), eq("TOPUP"), any(), any()))
+                .thenReturn(new IdempotentResult(201, response, false));
 
         mockMvc.perform(post("/api/transactions/topup")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":100000.00,\"description\":\"top up\"}"))
                 .andExpect(status().isCreated())
+                .andExpect(header().doesNotExist("Idempotent-Replay"))
                 .andExpect(jsonPath("$.data.id").value(transactionId.toString()))
                 .andExpect(jsonPath("$.data.type").value("TOPUP"))
                 .andExpect(jsonPath("$.data.status").value("SUCCESS"))
                 .andExpect(jsonPath("$.data.amount").value(100000.00));
 
-        verify(transactionService).topUp(eq(userId), any());
+        verify(idempotencyService).execute(eq(userId), eq(VALID_IDEM_KEY), eq("TOPUP"), any(), any());
+    }
+
+    @Test
+    void topUp_shouldReturnBadRequest_whenIdempotencyKeyMissing() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/topup")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":100000.00}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors").exists());
+    }
+
+    @Test
+    void topUp_shouldReturnBadRequest_whenIdempotencyKeyTooShort() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/topup")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", "short")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":100000.00}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors").exists());
+    }
+
+    @Test
+    void topUp_shouldReturnBadRequest_whenIdempotencyKeyTooLong() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/topup")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", "a".repeat(65))
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":100000.00}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors").exists());
     }
 
     @Test
@@ -111,6 +175,7 @@ class TransactionControllerWebMvcTest {
 
         mockMvc.perform(post("/api/transactions/topup")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest());
@@ -126,6 +191,7 @@ class TransactionControllerWebMvcTest {
 
         mockMvc.perform(post("/api/transactions/topup")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":100.001}"))
                 .andExpect(status().isBadRequest());
@@ -134,6 +200,7 @@ class TransactionControllerWebMvcTest {
     @Test
     void transfer_shouldReturnUnauthorized_whenNoToken() throws Exception {
         mockMvc.perform(post("/api/transactions/transfer")
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"receiverUsername\":\"budi\",\"amount\":1000.00}"))
                 .andExpect(status().isUnauthorized());
@@ -158,17 +225,52 @@ class TransactionControllerWebMvcTest {
                 .createdAt(Instant.now())
                 .build();
 
-        when(transactionService.transfer(eq(userId), any())).thenReturn(response);
+        when(idempotencyService.execute(eq(userId), eq(VALID_IDEM_KEY), eq("TRANSFER"), any(), any()))
+                .thenReturn(new IdempotentResult(201, response, false));
 
         mockMvc.perform(post("/api/transactions/transfer")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"receiverUsername\":\"budi\",\"amount\":1000.00}"))
                 .andExpect(status().isCreated())
+                .andExpect(header().doesNotExist("Idempotent-Replay"))
                 .andExpect(jsonPath("$.data.type").value("TRANSFER"))
                 .andExpect(jsonPath("$.data.amount").value(1000.00));
 
-        verify(transactionService).transfer(eq(userId), any());
+        verify(idempotencyService).execute(eq(userId), eq(VALID_IDEM_KEY), eq("TRANSFER"), any(), any());
+    }
+
+    @Test
+    void transfer_shouldIncludeReplayHeader_whenIdempotentReplay() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID transactionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        TransactionResponse response = TransactionResponse.builder()
+                .id(transactionId)
+                .referenceNumber("TRANSFER-" + transactionId)
+                .type("TRANSFER")
+                .status("SUCCESS")
+                .amount(new BigDecimal("1000.00"))
+                .fee(BigDecimal.ZERO)
+                .createdAt(Instant.now())
+                .build();
+
+        when(idempotencyService.execute(eq(userId), eq(VALID_IDEM_KEY), eq("TRANSFER"), any(), any()))
+                .thenReturn(new IdempotentResult(201, response, true));
+
+        mockMvc.perform(post("/api/transactions/transfer")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"receiverUsername\":\"budi\",\"amount\":1000.00}"))
+                .andExpect(status().isCreated())
+                .andExpect(header().string("Idempotent-Replay", "true"))
+                .andExpect(jsonPath("$.data.id").value(transactionId.toString()));
     }
 
     @Test
@@ -181,6 +283,7 @@ class TransactionControllerWebMvcTest {
 
         mockMvc.perform(post("/api/transactions/transfer")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"receiverUsername\":\"  \",\"amount\":1000.00}"))
                 .andExpect(status().isBadRequest());
@@ -189,6 +292,7 @@ class TransactionControllerWebMvcTest {
     @Test
     void withdraw_shouldReturnUnauthorized_whenNoToken() throws Exception {
         mockMvc.perform(post("/api/transactions/withdraw")
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":25000.00}"))
                 .andExpect(status().isUnauthorized());
@@ -213,19 +317,22 @@ class TransactionControllerWebMvcTest {
                 .createdAt(Instant.now())
                 .build();
 
-        when(transactionService.withdraw(eq(userId), any())).thenReturn(response);
+        when(idempotencyService.execute(eq(userId), eq(VALID_IDEM_KEY), eq("WITHDRAW"), any(), any()))
+                .thenReturn(new IdempotentResult(201, response, false));
 
         mockMvc.perform(post("/api/transactions/withdraw")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":25000.00,\"description\":\"tarik tunai\"}"))
                 .andExpect(status().isCreated())
+                .andExpect(header().doesNotExist("Idempotent-Replay"))
                 .andExpect(jsonPath("$.data.id").value(transactionId.toString()))
                 .andExpect(jsonPath("$.data.type").value("WITHDRAW"))
                 .andExpect(jsonPath("$.data.status").value("SUCCESS"))
                 .andExpect(jsonPath("$.data.amount").value(25000.00));
 
-        verify(transactionService).withdraw(eq(userId), any());
+        verify(idempotencyService).execute(eq(userId), eq(VALID_IDEM_KEY), eq("WITHDRAW"), any(), any());
     }
 
     @Test
@@ -238,6 +345,7 @@ class TransactionControllerWebMvcTest {
 
         mockMvc.perform(post("/api/transactions/withdraw")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{}"))
                 .andExpect(status().isBadRequest());
@@ -253,6 +361,7 @@ class TransactionControllerWebMvcTest {
 
         mockMvc.perform(post("/api/transactions/withdraw")
                         .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"amount\":100.001}"))
                 .andExpect(status().isBadRequest());

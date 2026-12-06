@@ -2,13 +2,13 @@ package com.ikhsan.securepaywallet.transaction.controller;
 
 import java.util.UUID;
 
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
-import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.ikhsan.securepaywallet.auth.session.annotation.SessionActivity;
@@ -17,6 +17,8 @@ import com.ikhsan.securepaywallet.transaction.dto.req.TopupRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.TransferRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.WithdrawRequest;
 import com.ikhsan.securepaywallet.transaction.dto.res.TransactionResponse;
+import com.ikhsan.securepaywallet.transaction.service.IdempotencyService;
+import com.ikhsan.securepaywallet.transaction.service.IdempotencyService.IdempotentResult;
 import com.ikhsan.securepaywallet.transaction.service.TransactionService;
 
 import io.swagger.v3.oas.annotations.Operation;
@@ -29,47 +31,63 @@ import jakarta.validation.Valid;
 public class TransactionController {
 
     private final TransactionService transactionService;
+    private final IdempotencyService idempotencyService;
 
-    public TransactionController(TransactionService transactionService) {
+    public TransactionController(TransactionService transactionService, IdempotencyService idempotencyService) {
         this.transactionService = transactionService;
+        this.idempotencyService = idempotencyService;
     }
 
     @SessionActivity
     @Operation(summary = "Top up wallet", description = "Adds balance to the authenticated user wallet (simulated)")
-    @ResponseStatus(HttpStatus.CREATED)
     @PostMapping(path = "/topup", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public WebResponse<TransactionResponse> topUp(Authentication authentication,
+    public ResponseEntity<WebResponse<TransactionResponse>> topUp(Authentication authentication,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody TopupRequest request) {
 
         UUID userId = (UUID) authentication.getPrincipal();
-        TransactionResponse result = transactionService.topUp(userId, request);
+        String key = IdempotencyService.requireValidKey(idempotencyKey);
+        IdempotentResult result = idempotencyService.execute(userId, key, "TOPUP", request,
+                () -> transactionService.topUp(userId, request));
 
-        return WebResponse.<TransactionResponse>builder().data(result).build();
+        return toResponseEntity(result);
     }
 
     @SessionActivity
     @Operation(summary = "Transfer", description = "Moves balance from the authenticated user wallet to another user wallet")
-    @ResponseStatus(HttpStatus.CREATED)
     @PostMapping(path = "/transfer", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public WebResponse<TransactionResponse> transfer(Authentication authentication,
+    public ResponseEntity<WebResponse<TransactionResponse>> transfer(Authentication authentication,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody TransferRequest request) {
 
         UUID userId = (UUID) authentication.getPrincipal();
-        TransactionResponse result = transactionService.transfer(userId, request);
+        String key = IdempotencyService.requireValidKey(idempotencyKey);
+        IdempotentResult result = idempotencyService.execute(userId, key, "TRANSFER", request,
+                () -> transactionService.transfer(userId, request));
 
-        return WebResponse.<TransactionResponse>builder().data(result).build();
+        return toResponseEntity(result);
     }
 
     @SessionActivity
     @Operation(summary = "Withdraw", description = "withdraw balance from wallet")
-    @ResponseStatus(HttpStatus.CREATED)
     @PostMapping(path = "/withdraw", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
-    public WebResponse<TransactionResponse> withdraw(Authentication authentication,
+    public ResponseEntity<WebResponse<TransactionResponse>> withdraw(Authentication authentication,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
             @Valid @RequestBody WithdrawRequest request) {
 
         UUID userId = (UUID) authentication.getPrincipal();
-        TransactionResponse result = transactionService.withdraw(userId, request);
+        String key = IdempotencyService.requireValidKey(idempotencyKey);
+        IdempotentResult result = idempotencyService.execute(userId, key, "WITHDRAW", request,
+                () -> transactionService.withdraw(userId, request));
 
-        return WebResponse.<TransactionResponse>builder().data(result).build();
+        return toResponseEntity(result);
+    }
+
+    private ResponseEntity<WebResponse<TransactionResponse>> toResponseEntity(IdempotentResult result) {
+        ResponseEntity.BodyBuilder builder = ResponseEntity.status(result.statusCode());
+        if (result.replayed()) {
+            builder.header("Idempotent-Replay", "true");
+        }
+        return builder.body(WebResponse.<TransactionResponse>builder().data(result.body()).build());
     }
 }
