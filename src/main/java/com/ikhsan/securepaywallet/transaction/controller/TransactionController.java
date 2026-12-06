@@ -15,6 +15,7 @@ import com.ikhsan.securepaywallet.auth.session.annotation.SessionActivity;
 import com.ikhsan.securepaywallet.common.dto.WebResponse;
 import com.ikhsan.securepaywallet.transaction.dto.req.TopupRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.TransferRequest;
+import com.ikhsan.securepaywallet.transaction.dto.req.WithdrawRequest;
 import com.ikhsan.securepaywallet.transaction.dto.res.TransactionResponse;
 import com.ikhsan.securepaywallet.transaction.service.TransactionService;
 
@@ -55,6 +56,19 @@ public class TransactionController {
 
         UUID userId = (UUID) authentication.getPrincipal();
         TransactionResponse result = transactionService.transfer(userId, request);
+
+        return WebResponse.<TransactionResponse>builder().data(result).build();
+    }
+
+    @SessionActivity
+    @Operation(summary = "Withdraw", description = "withdraw balance from wallet")
+    @ResponseStatus(HttpStatus.CREATED)
+    @PostMapping(path = "/withdraw", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public WebResponse<TransactionResponse> withdraw(Authentication authentication,
+            @Valid @RequestBody WithdrawRequest request) {
+
+        UUID userId = (UUID) authentication.getPrincipal();
+        TransactionResponse result = transactionService.withdraw(userId, request);
 
         return WebResponse.<TransactionResponse>builder().data(result).build();
     }

@@ -74,7 +74,7 @@ public class WalletService implements IWallet {
     @Override
     @Transactional(propagation = Propagation.MANDATORY)
     public WalletTransferResponse lockAndTransfer(UUID senderUserId, UUID receiverUserId, BigDecimal amount,
-                                                  BigDecimal fee) {
+            BigDecimal fee) {
         if (senderUserId == null || receiverUserId == null || amount == null || fee == null) {
             throw new IllegalArgumentException("senderUserId, receiverUserId, amount, dan fee wajib diisi");
         }
@@ -95,18 +95,39 @@ public class WalletService implements IWallet {
         requireActive(sender);
         requireActive(receiver);
 
-        BigDecimal totalOut = amount.add(fee);
-        if (sender.getBalance().compareTo(totalOut) < 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "saldo tidak cukup: " + sender.getBalance() + " < " + totalOut);
-        }
+        BigDecimal total = totalOut(sender, amount, fee);
 
-        sender.setBalance(sender.getBalance().subtract(totalOut));
+        sender.setBalance(sender.getBalance().subtract(total));
         receiver.setBalance(receiver.getBalance().add(amount));
 
         return WalletTransferResponse.builder()
                 .senderWalletId(senderWalletId)
                 .receiverWalletId(receiverWalletId)
+                .build();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public WalletBalanceResponse decreaseBalanceWithLock(UUID userId, BigDecimal amount, BigDecimal fee) {
+        if (userId == null || amount == null || fee == null) {
+            throw new IllegalArgumentException("userId, amount, dan fee wajib diisi");
+        }
+
+        WalletEntity wallet = walletRepository.findByUserIdForUpdate(userId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "wallet not found for this id: " + userId));
+        entityManager.refresh(wallet);
+
+        requireActive(wallet);
+
+        BigDecimal total = totalOut(wallet, amount, fee);
+
+        BigDecimal newBalance = wallet.getBalance().subtract(total);
+        wallet.setBalance(newBalance);
+
+        return WalletBalanceResponse.builder()
+                .walletId(wallet.getId())
+                .balance(newBalance)
                 .build();
     }
 
@@ -125,6 +146,15 @@ public class WalletService implements IWallet {
                 .createdAt(wallet.getCreatedAt())
                 .updatedAt(wallet.getUpdatedAt())
                 .build();
+    }
+
+    private BigDecimal totalOut(WalletEntity wallet, BigDecimal amount, BigDecimal fee) {
+        BigDecimal totalOut = amount.add(fee);
+        if (wallet.getBalance().compareTo(totalOut) < 0) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "saldo tidak cukup: " + wallet.getBalance() + " < " + totalOut);
+        }
+        return totalOut;
     }
 
     private WalletEntity lockWallet(UUID walletId) {

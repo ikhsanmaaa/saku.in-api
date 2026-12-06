@@ -17,6 +17,7 @@ import com.ikhsan.securepaywallet.ledger.dto.req.EntryLine;
 import com.ikhsan.securepaywallet.ledger.service.ILedger;
 import com.ikhsan.securepaywallet.transaction.dto.req.TopupRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.TransferRequest;
+import com.ikhsan.securepaywallet.transaction.dto.req.WithdrawRequest;
 import com.ikhsan.securepaywallet.transaction.dto.res.TransactionResponse;
 import com.ikhsan.securepaywallet.transaction.entity.TransactionEntity;
 import com.ikhsan.securepaywallet.transaction.repo.TransactionRepository;
@@ -37,11 +38,11 @@ public class TransactionService implements ITransaction {
     private final BigDecimal transferFee;
 
     public TransactionService(TransactionRepository transactionRepository,
-                              ILedger ledger,
-                              IWallet walletService,
-                              IUser userService,
-                              @Value("${transaction.topup.max-amount:10000000}") BigDecimal maxTopupAmount,
-                              @Value("${transaction.transfer.fee:0}") BigDecimal transferFee) {
+            ILedger ledger,
+            IWallet walletService,
+            IUser userService,
+            @Value("${transaction.topup.max-amount:10000000}") BigDecimal maxTopupAmount,
+            @Value("${transaction.transfer.fee:0}") BigDecimal transferFee) {
         this.transactionRepository = transactionRepository;
         this.ledger = ledger;
         this.walletService = walletService;
@@ -97,6 +98,35 @@ public class TransactionService implements ITransaction {
         return toResponse(saved);
     }
 
+    @Override
+    @Transactional
+    public TransactionResponse withdraw(UUID userId, WithdrawRequest request) {
+        BigDecimal amount = requireValidWithdrawAmount(request);
+
+        WalletBalanceResponse wallet = walletService.decreaseBalanceWithLock(userId, amount, BigDecimal.ZERO);
+
+        TransactionEntity saved = transactionRepository.saveAndFlush(
+                buildTransaction(amount, BigDecimal.ZERO, request.getDescription(), TransactionType.WITHDRAW));
+
+        ledger.post(saved.getId(), List.of(
+                new EntryLine(ledger.walletAccountId(wallet.getWalletId()), EntryDirection.DEBIT, amount),
+                new EntryLine(ledger.systemAccountId(LedgerAccountType.SYSTEM_CASH), EntryDirection.CREDIT, amount)));
+
+        return toResponse(saved);
+    }
+
+    private BigDecimal requireValidWithdrawAmount(WithdrawRequest request) {
+        if (request == null || request.getAmount() == null) {
+            throw new IllegalArgumentException("amount wajib diisi");
+        }
+
+        BigDecimal amount = request.getAmount();
+        if (amount.signum() <= 0) {
+            throw new IllegalArgumentException("amount harus lebih besar dari 0, diterima: " + amount);
+        }
+        return amount;
+    }
+
     private BigDecimal requireValidTopupAmount(TopupRequest request) {
         if (request == null || request.getAmount() == null) {
             throw new IllegalArgumentException("amount wajib diisi");
@@ -125,7 +155,7 @@ public class TransactionService implements ITransaction {
     }
 
     private TransactionEntity buildTransaction(BigDecimal amount, BigDecimal fee, String description,
-                                               TransactionType type) {
+            TransactionType type) {
         TransactionEntity transaction = new TransactionEntity();
         transaction.setReferenceNumber(type.name() + "-" + UUID.randomUUID());
         transaction.setType(type);

@@ -185,4 +185,76 @@ class TransactionControllerWebMvcTest {
                         .content("{\"receiverUsername\":\"  \",\"amount\":1000.00}"))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void withdraw_shouldReturnUnauthorized_whenNoToken() throws Exception {
+        mockMvc.perform(post("/api/transactions/withdraw")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":25000.00}"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void withdraw_shouldReturnCreated_whenRequestValid() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID transactionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        TransactionResponse response = TransactionResponse.builder()
+                .id(transactionId)
+                .referenceNumber("WITHDRAW-" + transactionId)
+                .type("WITHDRAW")
+                .status("SUCCESS")
+                .amount(new BigDecimal("25000.00"))
+                .fee(BigDecimal.ZERO)
+                .createdAt(Instant.now())
+                .build();
+
+        when(transactionService.withdraw(eq(userId), any())).thenReturn(response);
+
+        mockMvc.perform(post("/api/transactions/withdraw")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":25000.00,\"description\":\"tarik tunai\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(transactionId.toString()))
+                .andExpect(jsonPath("$.data.type").value("WITHDRAW"))
+                .andExpect(jsonPath("$.data.status").value("SUCCESS"))
+                .andExpect(jsonPath("$.data.amount").value(25000.00));
+
+        verify(transactionService).withdraw(eq(userId), any());
+    }
+
+    @Test
+    void withdraw_shouldReturnBadRequest_whenAmountMissing() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/withdraw")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{}"))
+                .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void withdraw_shouldReturnBadRequest_whenAmountHasTooManyDecimals() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/withdraw")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"amount\":100.001}"))
+                .andExpect(status().isBadRequest());
+    }
 }

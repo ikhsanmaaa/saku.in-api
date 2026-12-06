@@ -18,4 +18,6 @@ public interface IWallet {
     WalletBalanceResponse increaseBalanceWithLock(UUID userId, BigDecimal amount);
 
     WalletTransferResponse lockAndTransfer(UUID senderUserId, UUID receiverUserId, BigDecimal amount, BigDecimal fee);
+
+    WalletBalanceResponse decreaseBalanceWithLock(UUID userId, BigDecimal amount, BigDecimal fee);
 }
