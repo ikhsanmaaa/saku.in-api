@@ -366,4 +366,74 @@ class TransactionControllerWebMvcTest {
                         .content("{\"amount\":100.001}"))
                 .andExpect(status().isBadRequest());
     }
+
+    @Test
+    void reverse_shouldReturnForbidden_whenRoleIsUser() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID txId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/" + txId + "/reverse")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"salah kirim\"}"))
+                .andExpect(status().isForbidden());
+    }
+
+    @Test
+    void reverse_shouldReturnCreated_whenRoleIsAdmin() throws Exception {
+        UUID adminId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID originalTxId = UUID.randomUUID();
+        UUID reversalTxId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(adminId, "ADMIN", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        TransactionResponse response = TransactionResponse.builder()
+                .id(reversalTxId)
+                .referenceNumber("TRANSFER-" + reversalTxId)
+                .type("TRANSFER")
+                .status("SUCCESS")
+                .amount(new BigDecimal("30000.00"))
+                .fee(BigDecimal.ZERO)
+                .reversalOf(originalTxId)
+                .createdAt(Instant.now())
+                .build();
+
+        when(idempotencyService.execute(eq(adminId), eq(VALID_IDEM_KEY), eq("REVERSE:" + originalTxId), any(), any()))
+                .thenReturn(new IdempotentResult(201, response, false));
+
+        mockMvc.perform(post("/api/transactions/" + originalTxId + "/reverse")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"salah kirim\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.data.id").value(reversalTxId.toString()))
+                .andExpect(jsonPath("$.data.reversalOf").value(originalTxId.toString()));
+
+        verify(idempotencyService).execute(eq(adminId), eq(VALID_IDEM_KEY), eq("REVERSE:" + originalTxId), any(), any());
+    }
+
+    @Test
+    void reverse_shouldReturnBadRequest_whenReasonBlank() throws Exception {
+        UUID adminId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID txId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(adminId, "ADMIN", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        mockMvc.perform(post("/api/transactions/" + txId + "/reverse")
+                        .header("Authorization", "Bearer " + token)
+                        .header("Idempotency-Key", VALID_IDEM_KEY)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"reason\":\"  \"}"))
+                .andExpect(status().isBadRequest());
+    }
 }

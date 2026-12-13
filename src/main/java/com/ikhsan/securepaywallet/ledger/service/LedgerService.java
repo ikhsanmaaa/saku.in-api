@@ -18,6 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 import com.ikhsan.securepaywallet.enumerate.EntryDirection;
 import com.ikhsan.securepaywallet.enumerate.LedgerAccountType;
 import com.ikhsan.securepaywallet.ledger.dto.req.EntryLine;
+import com.ikhsan.securepaywallet.ledger.dto.res.PostedEntry;
 import com.ikhsan.securepaywallet.ledger.entity.LedgerAccountEntity;
 import com.ikhsan.securepaywallet.ledger.entity.LedgerEntryEntity;
 import com.ikhsan.securepaywallet.ledger.repo.LedgerAccountRepository;
@@ -86,6 +87,22 @@ public class LedgerService implements ILedger {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.INTERNAL_SERVER_ERROR,
                         "akun sistem belum di-seed di ledger: " + type));
         return account.getId();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<PostedEntry> entriesOf(UUID transactionId) {
+        if (transactionId == null) {
+            throw new IllegalArgumentException("transactionId wajib diisi");
+        }
+
+        return ledgerEntryRepository.findByTransactionId(transactionId).stream()
+                .map(entry -> new PostedEntry(
+                        entry.getAccount().getId(),
+                        entry.getAccount().getWalletId(),
+                        entry.getDirection(),
+                        entry.getAmount()))
+                .toList();
     }
 
     @Override

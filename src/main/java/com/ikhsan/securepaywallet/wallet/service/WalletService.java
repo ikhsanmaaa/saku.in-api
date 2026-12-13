@@ -1,6 +1,9 @@
 package com.ikhsan.securepaywallet.wallet.service;
 
 import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
@@ -129,6 +132,33 @@ public class WalletService implements IWallet {
                 .walletId(wallet.getId())
                 .balance(newBalance)
                 .build();
+    }
+
+    @Override
+    @Transactional(propagation = Propagation.MANDATORY)
+    public void applyBalanceAdjustmentsWithLock(Map<UUID, BigDecimal> walletDeltas) {
+        if (walletDeltas == null || walletDeltas.isEmpty()) {
+            return;
+        }
+
+        List<UUID> sortedWalletIds = new ArrayList<>(walletDeltas.keySet());
+        sortedWalletIds.sort(UUID::compareTo);
+
+        List<WalletEntity> lockedWallets = new ArrayList<>(sortedWalletIds.size());
+        for (UUID walletId : sortedWalletIds) {
+            WalletEntity wallet = lockWallet(walletId);
+            requireActive(wallet);
+            BigDecimal newBalance = wallet.getBalance().add(walletDeltas.get(walletId));
+            if (newBalance.signum() < 0) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "saldo tidak cukup untuk reversal pada wallet: " + walletId);
+            }
+            lockedWallets.add(wallet);
+        }
+
+        for (WalletEntity wallet : lockedWallets) {
+            wallet.setBalance(wallet.getBalance().add(walletDeltas.get(wallet.getId())));
+        }
     }
 
     @Transactional(readOnly = true)

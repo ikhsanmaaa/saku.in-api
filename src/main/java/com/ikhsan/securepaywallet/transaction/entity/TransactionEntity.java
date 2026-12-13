@@ -1,6 +1,10 @@
 package com.ikhsan.securepaywallet.transaction.entity;
 
 import java.math.BigDecimal;
+import java.util.UUID;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.web.server.ResponseStatusException;
 
 import com.ikhsan.securepaywallet.common.baseclass.BaseEntity;
 import com.ikhsan.securepaywallet.enumerate.TransactionStatus;
@@ -52,5 +56,29 @@ public class TransactionEntity extends BaseEntity {
 
     @Column(columnDefinition = "TEXT")
     private String description;
+
+    @Column(name = "reversal_of", unique = true)
+    private UUID reversalOf;
+
+    public void transitionTo(TransactionStatus next) {
+        if (this.status == null || next == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Status transaksi tidak valid");
+        }
+
+        boolean allowed = switch (this.status) {
+            case PENDING -> next == TransactionStatus.SUCCESS
+                    || next == TransactionStatus.FAILED
+                    || next == TransactionStatus.CANCELLED;
+            case SUCCESS -> next == TransactionStatus.REVERSED;
+            case FAILED, CANCELLED, REVERSED -> false;
+        };
+
+        if (!allowed) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Transisi status tidak diizinkan: " + this.status + " -> " + next);
+        }
+
+        this.status = next;
+    }
 
 }

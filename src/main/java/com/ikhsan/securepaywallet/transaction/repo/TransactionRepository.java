@@ -8,4 +8,5 @@ import com.ikhsan.securepaywallet.transaction.entity.TransactionEntity;
 
 public interface TransactionRepository extends JpaRepository<TransactionEntity, UUID> {
 
+    boolean existsByReversalOf(UUID reversalOf);
 }

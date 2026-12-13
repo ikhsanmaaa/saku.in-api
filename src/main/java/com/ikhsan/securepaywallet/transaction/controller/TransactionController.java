@@ -4,7 +4,9 @@ import java.util.UUID;
 
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
@@ -13,6 +15,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 import com.ikhsan.securepaywallet.auth.session.annotation.SessionActivity;
 import com.ikhsan.securepaywallet.common.dto.WebResponse;
+import com.ikhsan.securepaywallet.transaction.dto.req.ReverseRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.TopupRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.TransferRequest;
 import com.ikhsan.securepaywallet.transaction.dto.req.WithdrawRequest;
@@ -79,6 +82,23 @@ public class TransactionController {
         String key = IdempotencyService.requireValidKey(idempotencyKey);
         IdempotentResult result = idempotencyService.execute(userId, key, "WITHDRAW", request,
                 () -> transactionService.withdraw(userId, request));
+
+        return toResponseEntity(result);
+    }
+
+    @SessionActivity
+    @PreAuthorize("hasRole('ADMIN')")
+    @Operation(summary = "Reverse transaction", description = "Reverses a successful transaction by posting opposite ledger entries (ADMIN only)")
+    @PostMapping(path = "/{id}/reverse", consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    public ResponseEntity<WebResponse<TransactionResponse>> reverse(Authentication authentication,
+            @RequestHeader("Idempotency-Key") String idempotencyKey,
+            @PathVariable("id") UUID transactionId,
+            @Valid @RequestBody ReverseRequest request) {
+
+        UUID userId = (UUID) authentication.getPrincipal();
+        String key = IdempotencyService.requireValidKey(idempotencyKey);
+        IdempotentResult result = idempotencyService.execute(userId, key, "REVERSE:" + transactionId, request,
+                () -> transactionService.reverse(transactionId, request));
 
         return toResponseEntity(result);
     }

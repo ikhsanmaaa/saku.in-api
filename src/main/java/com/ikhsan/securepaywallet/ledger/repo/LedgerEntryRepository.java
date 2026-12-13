@@ -1,6 +1,7 @@
 package com.ikhsan.securepaywallet.ledger.repo;
 
 import java.math.BigDecimal;
+import java.util.List;
 import java.util.UUID;
 
 import org.springframework.data.jpa.repository.JpaRepository;
@@ -19,4 +20,6 @@ public interface LedgerEntryRepository extends JpaRepository<LedgerEntryEntity, 
            """)
     BigDecimal sumBalanceByAccountId(@Param("accountId") UUID accountId,
                                      @Param("credit") EntryDirection credit);
+
+    List<LedgerEntryEntity> findByTransactionId(UUID transactionId);
 }

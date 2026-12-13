@@ -16,5 +16,6 @@ public class TransactionResponse {
     private String status;
     private BigDecimal amount;
     private BigDecimal fee;
+    private UUID reversalOf;
     private Instant createdAt;
 }

@@ -1,6 +1,7 @@
 package com.ikhsan.securepaywallet.wallet.service;
 
 import java.math.BigDecimal;
+import java.util.Map;
 import java.util.UUID;
 
 import com.ikhsan.securepaywallet.user.entity.UserEntity;
@@ -20,4 +21,6 @@ public interface IWallet {
     WalletTransferResponse lockAndTransfer(UUID senderUserId, UUID receiverUserId, BigDecimal amount, BigDecimal fee);
 
     WalletBalanceResponse decreaseBalanceWithLock(UUID userId, BigDecimal amount, BigDecimal fee);
+
+    void applyBalanceAdjustmentsWithLock(Map<UUID, BigDecimal> walletDeltas);
 }
