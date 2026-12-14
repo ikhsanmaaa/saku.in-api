@@ -1,6 +1,6 @@
 -- Seed data untuk database LOCAL (bukan untuk produksi, bukan migrasi Flyway).
 -- Cara pakai:
---   psql "postgresql://postgres:password@localhost:5432/securepay-wallet-api" -f sql/local-seed.sql
+--   psql "postgresql://postgres:password@localhost:5432/sakuin-api" -f sql/local-seed.sql
 --
 -- Isi: 3 user, 3 wallet, 5 akun ledger (3 wallet + 2 akun sistem), 10 sesi,
 --      10 transaksi (5 posted + 5 gagal/pending), 10 entri ledger (5 x 2 baris seimbang).
@@ -14,9 +14,9 @@ BEGIN;
 -- users (3)
 -- ============================================================
 INSERT INTO users (id, username, name, email, phone_number, password, role, created_at, updated_at) VALUES
-    ('11111111-1111-1111-1111-000000000001', 'alice', 'Alice Pratiwi', 'alice@securepay.local', '+628110000001', '$2a$10$nzxGWK.PawQYrYJRmwgGae1ObMpRyWWSGDSw4y2uispT8s0qVPGMq', 'USER',  now() - interval '30 days', NULL),
-    ('11111111-1111-1111-1111-000000000002', 'budi',  'Budi Santoso',  'budi@securepay.local',  '+628110000002', '$2a$10$nzxGWK.PawQYrYJRmwgGae1ObMpRyWWSGDSw4y2uispT8s0qVPGMq', 'USER',  now() - interval '21 days', NULL),
-    ('11111111-1111-1111-1111-000000000003', 'citra', 'Citra Lestari', 'citra@securepay.local', '+628110000003', '$2a$10$nzxGWK.PawQYrYJRmwgGae1ObMpRyWWSGDSw4y2uispT8s0qVPGMq', 'ADMIN', now() - interval '14 days', NULL)
+    ('11111111-1111-1111-1111-000000000001', 'alice', 'Alice Pratiwi', 'alice@sakuin.local', '+628110000001', '$2a$10$nzxGWK.PawQYrYJRmwgGae1ObMpRyWWSGDSw4y2uispT8s0qVPGMq', 'USER',  now() - interval '30 days', NULL),
+    ('11111111-1111-1111-1111-000000000002', 'budi',  'Budi Santoso',  'budi@sakuin.local',  '+628110000002', '$2a$10$nzxGWK.PawQYrYJRmwgGae1ObMpRyWWSGDSw4y2uispT8s0qVPGMq', 'USER',  now() - interval '21 days', NULL),
+    ('11111111-1111-1111-1111-000000000003', 'citra', 'Citra Lestari', 'citra@sakuin.local', '+628110000003', '$2a$10$nzxGWK.PawQYrYJRmwgGae1ObMpRyWWSGDSw4y2uispT8s0qVPGMq', 'ADMIN', now() - interval '14 days', NULL)
 ON CONFLICT DO NOTHING;
 
 -- ============================================================
