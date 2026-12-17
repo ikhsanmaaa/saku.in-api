@@ -1,6 +1,10 @@
 package com.ikhsan.sakuin.transaction.service;
 
 import java.math.BigDecimal;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -10,7 +14,10 @@ import java.util.UUID;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
 import com.ikhsan.sakuin.enumerate.EntryDirection;
@@ -20,6 +27,9 @@ import com.ikhsan.sakuin.enumerate.TransactionType;
 import com.ikhsan.sakuin.ledger.dto.req.EntryLine;
 import com.ikhsan.sakuin.ledger.dto.res.PostedEntry;
 import com.ikhsan.sakuin.ledger.service.ILedger;
+import com.ikhsan.sakuin.risk.dto.RiskContext;
+import com.ikhsan.sakuin.risk.dto.RiskDecision;
+import com.ikhsan.sakuin.risk.service.IRisk;
 import com.ikhsan.sakuin.transaction.dto.req.ReverseRequest;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
 import com.ikhsan.sakuin.transaction.dto.req.TransferRequest;
@@ -31,30 +41,54 @@ import com.ikhsan.sakuin.user.dto.res.UserResponse;
 import com.ikhsan.sakuin.user.service.IUser;
 import com.ikhsan.sakuin.wallet.dto.res.WalletBalanceResponse;
 import com.ikhsan.sakuin.wallet.dto.res.WalletTransferResponse;
+import com.ikhsan.sakuin.wallet.entity.WalletEntity;
 import com.ikhsan.sakuin.wallet.service.IWallet;
+
+import jakarta.persistence.EntityManager;
 
 @Service
 public class TransactionService implements ITransaction {
+
+    private static final ZoneId JAKARTA_ZONE = ZoneId.of("Asia/Jakarta");
+    private static final List<TransactionType> OUTGOING_TYPES = List.of(
+            TransactionType.TRANSFER,
+            TransactionType.WITHDRAW);
 
     private final TransactionRepository transactionRepository;
     private final ILedger ledger;
     private final IWallet walletService;
     private final IUser userService;
+    private final IRisk riskService;
+    private final Clock clock;
+    private final EntityManager entityManager;
+    private final TransactionTemplate requiresNewTemplate;
     private final BigDecimal maxTopupAmount;
     private final BigDecimal transferFee;
+    private final long velocityWindowMinutes;
 
     public TransactionService(TransactionRepository transactionRepository,
             ILedger ledger,
             IWallet walletService,
             IUser userService,
+            IRisk riskService,
+            Clock clock,
+            EntityManager entityManager,
+            PlatformTransactionManager transactionManager,
             @Value("${transaction.topup.max-amount:10000000}") BigDecimal maxTopupAmount,
-            @Value("${transaction.transfer.fee:0}") BigDecimal transferFee) {
+            @Value("${transaction.transfer.fee:0}") BigDecimal transferFee,
+            @Value("${risk.velocity.window-minutes:1}") long velocityWindowMinutes) {
         this.transactionRepository = transactionRepository;
         this.ledger = ledger;
         this.walletService = walletService;
         this.userService = userService;
+        this.riskService = riskService;
+        this.clock = clock;
+        this.entityManager = entityManager;
+        this.requiresNewTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.maxTopupAmount = maxTopupAmount;
         this.transferFee = transferFee;
+        this.velocityWindowMinutes = velocityWindowMinutes;
     }
 
     @Override
@@ -64,8 +98,9 @@ public class TransactionService implements ITransaction {
 
         WalletBalanceResponse wallet = walletService.increaseBalanceWithLock(userId, amount);
 
-        TransactionEntity saved = transactionRepository.saveAndFlush(
-                buildTransaction(amount, BigDecimal.ZERO, request.getDescription(), TransactionType.TOPUP));
+        TransactionEntity tx = buildTransaction(amount, BigDecimal.ZERO, request.getDescription(), TransactionType.TOPUP);
+        tx.setReceiverWallet(entityManager.getReference(WalletEntity.class, wallet.getWalletId()));
+        TransactionEntity saved = transactionRepository.saveAndFlush(tx);
 
         ledger.post(saved.getId(), List.of(
                 new EntryLine(ledger.systemAccountId(LedgerAccountType.SYSTEM_CASH), EntryDirection.DEBIT, amount),
@@ -88,8 +123,13 @@ public class TransactionService implements ITransaction {
         WalletTransferResponse wallets = walletService.lockAndTransfer(senderUserId, receiver.getId(), amount,
                 transferFee);
 
-        TransactionEntity saved = transactionRepository.saveAndFlush(
-                buildTransaction(amount, transferFee, request.getDescription(), TransactionType.TRANSFER));
+        evaluateRiskOrFail(senderUserId, wallets.getSenderWalletId(), TransactionType.TRANSFER,
+                amount, transferFee, request.getDescription());
+
+        TransactionEntity tx = buildTransaction(amount, transferFee, request.getDescription(), TransactionType.TRANSFER);
+        tx.setSenderWallet(entityManager.getReference(WalletEntity.class, wallets.getSenderWalletId()));
+        tx.setReceiverWallet(entityManager.getReference(WalletEntity.class, wallets.getReceiverWalletId()));
+        TransactionEntity saved = transactionRepository.saveAndFlush(tx);
 
         List<EntryLine> lines = new ArrayList<>();
         lines.add(new EntryLine(ledger.walletAccountId(wallets.getSenderWalletId()), EntryDirection.DEBIT,
@@ -113,8 +153,13 @@ public class TransactionService implements ITransaction {
 
         WalletBalanceResponse wallet = walletService.decreaseBalanceWithLock(userId, amount, BigDecimal.ZERO);
 
-        TransactionEntity saved = transactionRepository.saveAndFlush(
-                buildTransaction(amount, BigDecimal.ZERO, request.getDescription(), TransactionType.WITHDRAW));
+        evaluateRiskOrFail(userId, wallet.getWalletId(), TransactionType.WITHDRAW,
+                amount, BigDecimal.ZERO, request.getDescription());
+
+        TransactionEntity tx = buildTransaction(amount, BigDecimal.ZERO, request.getDescription(),
+                TransactionType.WITHDRAW);
+        tx.setSenderWallet(entityManager.getReference(WalletEntity.class, wallet.getWalletId()));
+        TransactionEntity saved = transactionRepository.saveAndFlush(tx);
 
         ledger.post(saved.getId(), List.of(
                 new EntryLine(ledger.walletAccountId(wallet.getWalletId()), EntryDirection.DEBIT, amount),
@@ -173,6 +218,40 @@ public class TransactionService implements ITransaction {
         original.transitionTo(TransactionStatus.REVERSED);
 
         return toResponse(savedReversal);
+    }
+
+    private void evaluateRiskOrFail(UUID userId, UUID senderWalletId, TransactionType type,
+            BigDecimal amount, BigDecimal fee, String description) {
+        Instant now = clock.instant();
+        Instant startOfDay = now.atZone(JAKARTA_ZONE).toLocalDate().atStartOfDay(JAKARTA_ZONE).toInstant();
+        Instant windowStart = now.minus(velocityWindowMinutes, ChronoUnit.MINUTES);
+
+        BigDecimal dailySpent = transactionRepository.sumOutgoingAmountSince(
+                senderWalletId, TransactionStatus.SUCCESS, OUTGOING_TYPES, startOfDay);
+        long recentCount = transactionRepository.countOutgoingSince(
+                senderWalletId, TransactionStatus.SUCCESS, OUTGOING_TYPES, windowStart);
+
+        RiskDecision decision = riskService.evaluate(
+                new RiskContext(userId, senderWalletId, type, amount, dailySpent, recentCount));
+
+        if (!decision.allowed()) {
+            recordFailedTransaction(senderWalletId, type, amount, fee, description, decision.reasonCode());
+            throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
+                    "RISK_DENIED: " + decision.reasonCode());
+        }
+    }
+
+    private void recordFailedTransaction(UUID senderWalletId, TransactionType type,
+            BigDecimal amount, BigDecimal fee, String description, String reasonCode) {
+        requiresNewTemplate.executeWithoutResult(status -> {
+            String desc = description == null || description.isBlank()
+                    ? "RISK_DENIED: " + reasonCode
+                    : description + " (RISK_DENIED: " + reasonCode + ")";
+            TransactionEntity failed = buildTransaction(amount, fee, desc, type);
+            failed.setSenderWallet(entityManager.getReference(WalletEntity.class, senderWalletId));
+            failed.transitionTo(TransactionStatus.FAILED);
+            transactionRepository.saveAndFlush(failed);
+        });
     }
 
     private BigDecimal requireValidWithdrawAmount(WithdrawRequest request) {

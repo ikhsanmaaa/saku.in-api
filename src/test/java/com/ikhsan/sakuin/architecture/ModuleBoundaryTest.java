@@ -14,6 +14,7 @@ import com.ikhsan.sakuin.auth.session.service.SessionService;
 import com.ikhsan.sakuin.common.config.SecurityConfig;
 import com.ikhsan.sakuin.common.config.WebMvcConfig;
 import com.ikhsan.sakuin.ledger.service.LedgerService;
+import com.ikhsan.sakuin.risk.service.RiskService;
 import com.ikhsan.sakuin.transaction.service.TransactionService;
 import com.ikhsan.sakuin.user.controller.UserController;
 import com.ikhsan.sakuin.user.entity.UserEntity;
@@ -84,6 +85,13 @@ public class ModuleBoundaryTest {
                     .that().resideOutsideOfPackage("..transaction..")
                     .should().dependOnClassesThat().haveFullyQualifiedName(TransactionService.class.getName())
                     .because("Modul lain tidak boleh bergantung pada kelas konkret TransactionService; gunakan interface ITransaction.");
+
+    @ArchTest
+    public static final ArchRule riskServiceImplementation_shouldNotBeAccessedByOtherModules =
+            noClasses()
+                    .that().resideOutsideOfPackage("..risk..")
+                    .should().dependOnClassesThat().haveFullyQualifiedName(RiskService.class.getName())
+                    .because("Modul lain tidak boleh bergantung pada kelas konkret RiskService; gunakan interface IRisk.");
 
     // ── 3. Repo hanya diakses internal modul masing-masing ───────────────────
 
