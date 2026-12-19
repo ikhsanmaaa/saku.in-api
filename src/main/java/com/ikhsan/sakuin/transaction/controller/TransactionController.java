@@ -6,19 +6,24 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 import com.ikhsan.sakuin.auth.session.annotation.SessionActivity;
 import com.ikhsan.sakuin.common.dto.WebResponse;
+import com.ikhsan.sakuin.enumerate.TransactionStatus;
+import com.ikhsan.sakuin.enumerate.TransactionType;
 import com.ikhsan.sakuin.transaction.dto.req.ReverseRequest;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
 import com.ikhsan.sakuin.transaction.dto.req.TransferRequest;
 import com.ikhsan.sakuin.transaction.dto.req.WithdrawRequest;
+import com.ikhsan.sakuin.transaction.dto.res.TransactionHistoryResponse;
 import com.ikhsan.sakuin.transaction.dto.res.TransactionResponse;
 import com.ikhsan.sakuin.transaction.service.IdempotencyService;
 import com.ikhsan.sakuin.transaction.service.IdempotencyService.IdempotentResult;
@@ -101,6 +106,33 @@ public class TransactionController {
                 () -> transactionService.reverse(transactionId, request));
 
         return toResponseEntity(result);
+    }
+
+    @SessionActivity
+    @Operation(summary = "List transaction history", description = "Returns paginated transactions owned by the authenticated user using cursor pagination")
+    @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
+    public WebResponse<TransactionHistoryResponse> list(Authentication authentication,
+            @RequestParam(defaultValue = "20") int limit,
+            @RequestParam(required = false) String cursor,
+            @RequestParam(required = false) TransactionType type,
+            @RequestParam(required = false) TransactionStatus status) {
+
+        UUID userId = (UUID) authentication.getPrincipal();
+        return WebResponse.<TransactionHistoryResponse>builder()
+                .data(transactionService.getHistory(userId, limit, cursor, type, status))
+                .build();
+    }
+
+    @SessionActivity
+    @Operation(summary = "Get transaction detail", description = "Returns a single transaction owned by the authenticated user")
+    @GetMapping(path = "/{id}", produces = MediaType.APPLICATION_JSON_VALUE)
+    public WebResponse<TransactionResponse> getById(Authentication authentication,
+            @PathVariable("id") UUID transactionId) {
+
+        UUID userId = (UUID) authentication.getPrincipal();
+        return WebResponse.<TransactionResponse>builder()
+                .data(transactionService.getById(userId, transactionId))
+                .build();
     }
 
     private ResponseEntity<WebResponse<TransactionResponse>> toResponseEntity(IdempotentResult result) {

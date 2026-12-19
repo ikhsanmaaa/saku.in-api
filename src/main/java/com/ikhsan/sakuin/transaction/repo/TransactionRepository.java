@@ -3,8 +3,11 @@ package com.ikhsan.sakuin.transaction.repo;
 import java.math.BigDecimal;
 import java.time.Instant;
 import java.util.Collection;
+import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -44,4 +47,46 @@ public interface TransactionRepository extends JpaRepository<TransactionEntity, 
             @Param("since") Instant since);
 
     long countBySenderWalletIdAndStatus(UUID senderWalletId, TransactionStatus status);
+
+    @Query("""
+            select t from TransactionEntity t
+            left join t.senderWallet sw
+            left join t.receiverWallet rw
+            where (sw.id = :walletId or rw.id = :walletId)
+              and (:type is null or t.type = :type)
+              and (:status is null or t.status = :status)
+            order by t.createdAt desc, t.id desc
+            """)
+    List<TransactionEntity> findHistoryFirstPage(
+            @Param("walletId") UUID walletId,
+            @Param("type") TransactionType type,
+            @Param("status") TransactionStatus status,
+            Pageable pageable);
+
+    @Query("""
+            select t from TransactionEntity t
+            left join t.senderWallet sw
+            left join t.receiverWallet rw
+            where (sw.id = :walletId or rw.id = :walletId)
+              and (:type is null or t.type = :type)
+              and (:status is null or t.status = :status)
+              and (t.createdAt < :cursorTime or (t.createdAt = :cursorTime and t.id < :cursorId))
+            order by t.createdAt desc, t.id desc
+            """)
+    List<TransactionEntity> findHistoryAfterCursor(
+            @Param("walletId") UUID walletId,
+            @Param("type") TransactionType type,
+            @Param("status") TransactionStatus status,
+            @Param("cursorTime") Instant cursorTime,
+            @Param("cursorId") UUID cursorId,
+            Pageable pageable);
+
+    @Query("""
+            select t from TransactionEntity t
+            left join t.senderWallet sw
+            left join t.receiverWallet rw
+            where t.id = :id
+              and (sw.id = :walletId or rw.id = :walletId)
+            """)
+    Optional<TransactionEntity> findByIdAndWallet(@Param("id") UUID id, @Param("walletId") UUID walletId);
 }

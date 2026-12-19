@@ -1,17 +1,20 @@
 package com.ikhsan.sakuin.transaction.service;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -27,6 +30,9 @@ import com.ikhsan.sakuin.enumerate.TransactionType;
 import com.ikhsan.sakuin.ledger.dto.req.EntryLine;
 import com.ikhsan.sakuin.ledger.dto.res.PostedEntry;
 import com.ikhsan.sakuin.ledger.service.ILedger;
+import com.ikhsan.sakuin.outbox.event.TransactionCompletedEvent;
+import com.ikhsan.sakuin.outbox.event.TransactionReversedEvent;
+import com.ikhsan.sakuin.outbox.service.IOutbox;
 import com.ikhsan.sakuin.risk.dto.RiskContext;
 import com.ikhsan.sakuin.risk.dto.RiskDecision;
 import com.ikhsan.sakuin.risk.service.IRisk;
@@ -34,6 +40,7 @@ import com.ikhsan.sakuin.transaction.dto.req.ReverseRequest;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
 import com.ikhsan.sakuin.transaction.dto.req.TransferRequest;
 import com.ikhsan.sakuin.transaction.dto.req.WithdrawRequest;
+import com.ikhsan.sakuin.transaction.dto.res.TransactionHistoryResponse;
 import com.ikhsan.sakuin.transaction.dto.res.TransactionResponse;
 import com.ikhsan.sakuin.transaction.entity.TransactionEntity;
 import com.ikhsan.sakuin.transaction.repo.TransactionRepository;
@@ -59,6 +66,7 @@ public class TransactionService implements ITransaction {
     private final IWallet walletService;
     private final IUser userService;
     private final IRisk riskService;
+    private final IOutbox outbox;
     private final Clock clock;
     private final EntityManager entityManager;
     private final TransactionTemplate requiresNewTemplate;
@@ -71,6 +79,7 @@ public class TransactionService implements ITransaction {
             IWallet walletService,
             IUser userService,
             IRisk riskService,
+            IOutbox outbox,
             Clock clock,
             EntityManager entityManager,
             PlatformTransactionManager transactionManager,
@@ -82,6 +91,7 @@ public class TransactionService implements ITransaction {
         this.walletService = walletService;
         this.userService = userService;
         this.riskService = riskService;
+        this.outbox = outbox;
         this.clock = clock;
         this.entityManager = entityManager;
         this.requiresNewTemplate = new TransactionTemplate(transactionManager);
@@ -107,6 +117,9 @@ public class TransactionService implements ITransaction {
                 new EntryLine(ledger.walletAccountId(wallet.getWalletId()), EntryDirection.CREDIT, amount)));
 
         saved.transitionTo(TransactionStatus.SUCCESS);
+        outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
+                new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TOPUP.name(),
+                        null, userId, amount, clock.instant()));
         return toResponse(saved);
     }
 
@@ -143,6 +156,9 @@ public class TransactionService implements ITransaction {
         ledger.post(saved.getId(), lines);
 
         saved.transitionTo(TransactionStatus.SUCCESS);
+        outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
+                new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TRANSFER.name(),
+                        senderUserId, receiver.getId(), amount, clock.instant()));
         return toResponse(saved);
     }
 
@@ -166,6 +182,9 @@ public class TransactionService implements ITransaction {
                 new EntryLine(ledger.systemAccountId(LedgerAccountType.SYSTEM_CASH), EntryDirection.CREDIT, amount)));
 
         saved.transitionTo(TransactionStatus.SUCCESS);
+        outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
+                new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.WITHDRAW.name(),
+                        userId, null, amount, clock.instant()));
         return toResponse(saved);
     }
 
@@ -216,8 +235,68 @@ public class TransactionService implements ITransaction {
 
         savedReversal.transitionTo(TransactionStatus.SUCCESS);
         original.transitionTo(TransactionStatus.REVERSED);
+        outbox.append("TRANSACTION", savedReversal.getId(), "TransactionReversed",
+                new TransactionReversedEvent(UUID.randomUUID(), savedReversal.getId(), original.getId(),
+                        original.getType().name(), original.getAmount(), request.getReason().trim(), clock.instant()));
 
         return toResponse(savedReversal);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TransactionHistoryResponse getHistory(UUID userId, int limit, String cursor,
+            TransactionType type, TransactionStatus status) {
+        if (limit < 1 || limit > 100) {
+            throw new IllegalArgumentException("limit harus antara 1 sampai 100");
+        }
+
+        UUID walletId = walletService.getWalletByUserId(userId).getId();
+        PageRequest page = PageRequest.of(0, limit + 1);
+
+        List<TransactionEntity> rows;
+        if (cursor == null || cursor.isBlank()) {
+            rows = transactionRepository.findHistoryFirstPage(walletId, type, status, page);
+        } else {
+            String[] parts = decodeCursor(cursor);
+            Instant cursorTime = Instant.parse(parts[0]);
+            UUID cursorId = UUID.fromString(parts[1]);
+            rows = transactionRepository.findHistoryAfterCursor(walletId, type, status, cursorTime, cursorId, page);
+        }
+
+        boolean hasNext = rows.size() > limit;
+        List<TransactionEntity> pageItems = hasNext ? rows.subList(0, limit) : rows;
+        String nextCursor = hasNext ? encodeCursor(pageItems.get(pageItems.size() - 1)) : null;
+
+        List<TransactionResponse> items = pageItems.stream().map(this::toResponse).toList();
+        return new TransactionHistoryResponse(items, nextCursor);
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public TransactionResponse getById(UUID userId, UUID transactionId) {
+        UUID walletId = walletService.getWalletByUserId(userId).getId();
+        TransactionEntity tx = transactionRepository.findByIdAndWallet(transactionId, walletId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
+                        "transaksi tidak ditemukan: " + transactionId));
+        return toResponse(tx);
+    }
+
+    private String encodeCursor(TransactionEntity tx) {
+        String raw = tx.getCreatedAt().toString() + "|" + tx.getId();
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(raw.getBytes(StandardCharsets.UTF_8));
+    }
+
+    private String[] decodeCursor(String cursor) {
+        try {
+            String decoded = new String(Base64.getUrlDecoder().decode(cursor.trim()), StandardCharsets.UTF_8);
+            String[] parts = decoded.split("\\|");
+            if (parts.length != 2) {
+                throw new IllegalArgumentException("cursor tidak valid");
+            }
+            return parts;
+        } catch (IllegalArgumentException ex) {
+            throw new IllegalArgumentException("cursor tidak valid");
+        }
     }
 
     private void evaluateRiskOrFail(UUID userId, UUID senderWalletId, TransactionType type,

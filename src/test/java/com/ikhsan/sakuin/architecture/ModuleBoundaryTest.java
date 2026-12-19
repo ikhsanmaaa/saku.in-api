@@ -14,6 +14,9 @@ import com.ikhsan.sakuin.auth.session.service.SessionService;
 import com.ikhsan.sakuin.common.config.SecurityConfig;
 import com.ikhsan.sakuin.common.config.WebMvcConfig;
 import com.ikhsan.sakuin.ledger.service.LedgerService;
+import com.ikhsan.sakuin.notification.controller.NotificationController;
+import com.ikhsan.sakuin.notification.service.NotificationService;
+import com.ikhsan.sakuin.outbox.service.OutboxService;
 import com.ikhsan.sakuin.risk.service.RiskService;
 import com.ikhsan.sakuin.transaction.service.TransactionService;
 import com.ikhsan.sakuin.user.controller.UserController;
@@ -93,6 +96,27 @@ public class ModuleBoundaryTest {
                     .should().dependOnClassesThat().haveFullyQualifiedName(RiskService.class.getName())
                     .because("Modul lain tidak boleh bergantung pada kelas konkret RiskService; gunakan interface IRisk.");
 
+    @ArchTest
+    public static final ArchRule outboxServiceImplementation_shouldNotBeAccessedByOtherModules =
+            noClasses()
+                    .that().resideOutsideOfPackage("..outbox..")
+                    .should().dependOnClassesThat().haveFullyQualifiedName(OutboxService.class.getName())
+                    .because("Modul lain tidak boleh bergantung pada kelas konkret OutboxService; gunakan interface IOutbox.");
+
+    @ArchTest
+    public static final ArchRule notificationServiceImplementation_shouldNotBeAccessedByOtherModules =
+            noClasses()
+                    .that().resideOutsideOfPackage("..notification..")
+                    .should().dependOnClassesThat().haveFullyQualifiedName(NotificationService.class.getName())
+                    .because("Modul lain tidak boleh bergantung pada kelas konkret NotificationService; gunakan interface INotification.");
+
+    @ArchTest
+    public static final ArchRule notificationModule_shouldNotDependOnTransactionModule =
+            noClasses()
+                    .that().resideInAPackage("..notification..")
+                    .should().dependOnClassesThat().resideInAPackage("com.ikhsan.sakuin.transaction..")
+                    .because("Modul notification hanya boleh mendengarkan kontrak event di outbox.event, bukan bergantung ke transaction.");
+
     // ── 3. Repo hanya diakses internal modul masing-masing ───────────────────
 
     @ArchTest
@@ -122,6 +146,20 @@ public class ModuleBoundaryTest {
                     .that().resideInAPackage("..ledger.repo..")
                     .should().onlyBeAccessed().byAnyPackage("..ledger..")
                     .because("Repository ledger hanya boleh diakses di dalam modul ledger.");
+
+    @ArchTest
+    public static final ArchRule outboxRepository_shouldOnlyBeAccessedWithinOutboxModule =
+            classes()
+                    .that().resideInAPackage("..outbox.repo..")
+                    .should().onlyBeAccessed().byAnyPackage("..outbox..")
+                    .because("Repository outbox hanya boleh diakses di dalam modul outbox.");
+
+    @ArchTest
+    public static final ArchRule notificationRepository_shouldOnlyBeAccessedWithinNotificationModule =
+            classes()
+                    .that().resideInAPackage("..notification.repo..")
+                    .should().onlyBeAccessed().byAnyPackage("..notification..")
+                    .because("Repository notification hanya boleh diakses di dalam modul notification.");
 
     @ArchTest
     public static final ArchRule userRepository_shouldOnlyBeAccessedByUserModuleAndAuth =
@@ -177,6 +215,7 @@ public class ModuleBoundaryTest {
                     // Pengecualian anotasi @SessionActivity lintas controller:
                     .ignoreDependency(UserController.class, SessionActivity.class)
                     .ignoreDependency(WalletController.class, SessionActivity.class)
+                    .ignoreDependency(NotificationController.class, SessionActivity.class)
                     // Pengecualian relasi JPA UserEntity <-> WalletEntity (utang teknis terdokumentasi):
                     .ignoreDependency(UserEntity.class, WalletEntity.class)
                     .because("Tidak boleh ada dependensi melingkar (cyclic dependencies) antar-modul di luar pengecualian yang dicatat.");
