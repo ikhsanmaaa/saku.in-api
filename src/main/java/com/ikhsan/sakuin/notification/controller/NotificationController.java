@@ -30,7 +30,6 @@ public class NotificationController {
         this.notificationService = notificationService;
     }
 
-    @SessionActivity
     @Operation(summary = "List my notifications")
     @GetMapping(produces = MediaType.APPLICATION_JSON_VALUE)
     public WebResponse<List<NotificationResponse>> list(Authentication authentication) {
