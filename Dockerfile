@@ -17,7 +17,7 @@ WORKDIR /app
 # Run as non-root user
 RUN addgroup -S appgroup && adduser -S appuser -G appgroup
 
-COPY --from=builder --chown=appuser:appgroup /build/target/securepay-wallet-api-*.jar app.jar
+COPY --from=builder --chown=appuser:appgroup /build/target/sakuin-api-*.jar app.jar
 
 USER appuser
 

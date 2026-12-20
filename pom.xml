@@ -15,10 +15,10 @@
     </parent>
 
     <groupId>com.ikhsan</groupId>
-    <artifactId>securepay-wallet-api</artifactId>
+    <artifactId>sakuin-api</artifactId>
     <version>0.0.1-SNAPSHOT</version>
-    <name>securepay-wallet-api</name>
-    <description>SecurePay Wallet API</description>
+    <name>sakuin-api</name>
+    <description>Sakuin Wallet API</description>
 
     <properties>
         <java.version>17</java.version>
@@ -30,6 +30,17 @@
         <dependency>
             <groupId>org.springframework.boot</groupId>
             <artifactId>spring-boot-starter-web</artifactId>
+        </dependency>
+
+        <!-- Actuator & Micrometer Prometheus -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-actuator</artifactId>
+        </dependency>
+
+        <dependency>
+            <groupId>io.micrometer</groupId>
+            <artifactId>micrometer-registry-prometheus</artifactId>
         </dependency>
 
         <!-- Spring Security -->
