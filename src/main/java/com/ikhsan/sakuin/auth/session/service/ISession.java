@@ -13,6 +13,8 @@ public interface ISession {
 
     public void revokeSession(UUID sessionId);
 
+    public void revokeAllSessionsByUserId(UUID userId);
+
     public void updateActivity(UUID sessionId);
 
 }

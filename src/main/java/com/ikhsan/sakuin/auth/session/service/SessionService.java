@@ -81,6 +81,16 @@ public class SessionService implements ISession {
     }
 
     @Transactional
+    public void revokeAllSessionsByUserId(UUID userId) {
+        Instant now = Instant.now(clock);
+        var activeSessions = sessionRepository.findByUserIdAndRevokedAtIsNull(userId);
+        for (SessionEntity session : activeSessions) {
+            session.setRevokedAt(now);
+        }
+        sessionRepository.saveAll(activeSessions);
+    }
+
+    @Transactional
     public void updateActivity(UUID sessionId) {
 
         SessionEntity session = sessionRepository.findById(sessionId)

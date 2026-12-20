@@ -62,10 +62,6 @@ public class AuditService implements IAudit {
 
     private String resolveCurrentIpAddress() {
         if (RequestContextHolder.getRequestAttributes() instanceof ServletRequestAttributes attrs) {
-            String forwarded = attrs.getRequest().getHeader("X-Forwarded-For");
-            if (forwarded != null && !forwarded.isBlank()) {
-                return forwarded.split(",")[0].trim();
-            }
             return attrs.getRequest().getRemoteAddr();
         }
         return null;
