@@ -4,6 +4,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
@@ -30,6 +31,7 @@ import com.ikhsan.sakuin.auth.session.service.SessionService;
 import com.ikhsan.sakuin.common.config.SecurityConfig;
 import com.ikhsan.sakuin.common.config.WebMvcConfig;
 import com.ikhsan.sakuin.common.exception.GlobalExceptionHandler;
+import com.ikhsan.sakuin.transaction.dto.res.TransactionHistoryResponse;
 import com.ikhsan.sakuin.transaction.dto.res.TransactionResponse;
 import com.ikhsan.sakuin.transaction.service.IdempotencyService;
 import com.ikhsan.sakuin.transaction.service.IdempotencyService.IdempotentResult;
@@ -435,5 +437,59 @@ class TransactionControllerWebMvcTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content("{\"reason\":\"  \"}"))
                 .andExpect(status().isBadRequest());
+    }
+
+    @Test
+    void list_shouldReturnHistoryPage_whenAuthenticated() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID txId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        TransactionResponse item = TransactionResponse.builder()
+                .id(txId)
+                .referenceNumber("TOPUP-" + txId)
+                .type("TOPUP")
+                .status("SUCCESS")
+                .amount(new BigDecimal("10000.00"))
+                .fee(BigDecimal.ZERO)
+                .createdAt(Instant.now())
+                .build();
+        when(transactionService.getHistory(userId, 20, null, null, null))
+                .thenReturn(new TransactionHistoryResponse(java.util.List.of(item), "next-cursor-token"));
+
+        mockMvc.perform(get("/api/transactions")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.items[0].id").value(txId.toString()))
+                .andExpect(jsonPath("$.data.nextCursor").value("next-cursor-token"));
+    }
+
+    @Test
+    void getById_shouldReturnTransactionDetail_whenAuthenticated() throws Exception {
+        UUID userId = UUID.randomUUID();
+        UUID sessionId = UUID.randomUUID();
+        UUID txId = UUID.randomUUID();
+
+        String token = jwtService.generateAccessToken(userId, "USER", sessionId);
+        when(sessionService.isSessionValid(sessionId)).thenReturn(true);
+
+        TransactionResponse item = TransactionResponse.builder()
+                .id(txId)
+                .referenceNumber("TOPUP-" + txId)
+                .type("TOPUP")
+                .status("SUCCESS")
+                .amount(new BigDecimal("10000.00"))
+                .fee(BigDecimal.ZERO)
+                .createdAt(Instant.now())
+                .build();
+        when(transactionService.getById(userId, txId)).thenReturn(item);
+
+        mockMvc.perform(get("/api/transactions/" + txId)
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.data.id").value(txId.toString()));
     }
 }

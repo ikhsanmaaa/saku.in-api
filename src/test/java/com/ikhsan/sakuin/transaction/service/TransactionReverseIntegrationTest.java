@@ -47,7 +47,7 @@ class TransactionReverseIntegrationTest extends PostgresTestBase {
         transferReq.setAmount(new BigDecimal("30000.00"));
         TransactionResponse original = transactionService.transfer(sender.getId(), transferReq);
 
-        TransactionResponse reversal = transactionService.reverse(original.getId(), new ReverseRequest("salah kirim"));
+        TransactionResponse reversal = transactionService.reverse(UUID.randomUUID(), original.getId(), new ReverseRequest("salah kirim"));
 
         assertEquals("TRANSFER", reversal.getType());
         assertEquals("SUCCESS", reversal.getStatus());
@@ -72,7 +72,7 @@ class TransactionReverseIntegrationTest extends PostgresTestBase {
         WithdrawRequest withdrawReq = new WithdrawRequest(new BigDecimal("25000.00"), "tarik");
         TransactionResponse original = transactionService.withdraw(user.getId(), withdrawReq);
 
-        TransactionResponse reversal = transactionService.reverse(original.getId(), new ReverseRequest("gagal di bank"));
+        TransactionResponse reversal = transactionService.reverse(UUID.randomUUID(), original.getId(), new ReverseRequest("gagal di bank"));
 
         assertEquals("WITHDRAW", reversal.getType());
         assertEquals("SUCCESS", reversal.getStatus());
@@ -90,10 +90,10 @@ class TransactionReverseIntegrationTest extends PostgresTestBase {
         WithdrawRequest withdrawReq = new WithdrawRequest(new BigDecimal("10000.00"), "tarik");
         TransactionResponse original = transactionService.withdraw(user.getId(), withdrawReq);
 
-        transactionService.reverse(original.getId(), new ReverseRequest("pertama"));
+        transactionService.reverse(UUID.randomUUID(), original.getId(), new ReverseRequest("pertama"));
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
-                () -> transactionService.reverse(original.getId(), new ReverseRequest("kedua")));
+                () -> transactionService.reverse(UUID.randomUUID(), original.getId(), new ReverseRequest("kedua")));
 
         assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
     }
@@ -113,7 +113,7 @@ class TransactionReverseIntegrationTest extends PostgresTestBase {
         transactionService.withdraw(receiver.getId(), new WithdrawRequest(new BigDecimal("20000.00"), "dipakai"));
 
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
-                () -> transactionService.reverse(original.getId(), new ReverseRequest("coba balik")));
+                () -> transactionService.reverse(UUID.randomUUID(), original.getId(), new ReverseRequest("coba balik")));
 
         assertEquals(HttpStatus.CONFLICT, ex.getStatusCode());
         assertEquals(TransactionStatus.SUCCESS,
@@ -124,7 +124,7 @@ class TransactionReverseIntegrationTest extends PostgresTestBase {
     @Transactional
     void reverse_shouldThrowNotFound_whenTransactionMissing() {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
-                () -> transactionService.reverse(UUID.randomUUID(), new ReverseRequest("tidak ada")));
+                () -> transactionService.reverse(UUID.randomUUID(), UUID.randomUUID(), new ReverseRequest("tidak ada")));
 
         assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
     }

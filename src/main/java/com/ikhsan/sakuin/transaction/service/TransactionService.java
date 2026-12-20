@@ -23,6 +23,8 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ikhsan.sakuin.audit.service.IAudit;
+import com.ikhsan.sakuin.enumerate.AuditAction;
 import com.ikhsan.sakuin.enumerate.EntryDirection;
 import com.ikhsan.sakuin.enumerate.LedgerAccountType;
 import com.ikhsan.sakuin.enumerate.TransactionStatus;
@@ -67,6 +69,7 @@ public class TransactionService implements ITransaction {
     private final IUser userService;
     private final IRisk riskService;
     private final IOutbox outbox;
+    private final IAudit audit;
     private final Clock clock;
     private final EntityManager entityManager;
     private final TransactionTemplate requiresNewTemplate;
@@ -80,6 +83,7 @@ public class TransactionService implements ITransaction {
             IUser userService,
             IRisk riskService,
             IOutbox outbox,
+            IAudit audit,
             Clock clock,
             EntityManager entityManager,
             PlatformTransactionManager transactionManager,
@@ -92,6 +96,7 @@ public class TransactionService implements ITransaction {
         this.userService = userService;
         this.riskService = riskService;
         this.outbox = outbox;
+        this.audit = audit;
         this.clock = clock;
         this.entityManager = entityManager;
         this.requiresNewTemplate = new TransactionTemplate(transactionManager);
@@ -120,6 +125,7 @@ public class TransactionService implements ITransaction {
         outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
                 new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TOPUP.name(),
                         null, userId, amount, clock.instant()));
+        audit.record(userId, AuditAction.TOPUP, "TRANSACTION", saved.getId(), Map.of("amount", amount));
         return toResponse(saved);
     }
 
@@ -159,6 +165,8 @@ public class TransactionService implements ITransaction {
         outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
                 new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TRANSFER.name(),
                         senderUserId, receiver.getId(), amount, clock.instant()));
+        audit.record(senderUserId, AuditAction.TRANSFER, "TRANSACTION", saved.getId(),
+                Map.of("amount", amount, "receiverUserId", receiver.getId()));
         return toResponse(saved);
     }
 
@@ -185,12 +193,13 @@ public class TransactionService implements ITransaction {
         outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
                 new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.WITHDRAW.name(),
                         userId, null, amount, clock.instant()));
+        audit.record(userId, AuditAction.WITHDRAW, "TRANSACTION", saved.getId(), Map.of("amount", amount));
         return toResponse(saved);
     }
 
     @Override
     @Transactional
-    public TransactionResponse reverse(UUID transactionId, ReverseRequest request) {
+    public TransactionResponse reverse(UUID actorUserId, UUID transactionId, ReverseRequest request) {
         if (transactionId == null || request == null || request.getReason() == null || request.getReason().isBlank()) {
             throw new IllegalArgumentException("transactionId dan reason wajib diisi");
         }
@@ -235,9 +244,15 @@ public class TransactionService implements ITransaction {
 
         savedReversal.transitionTo(TransactionStatus.SUCCESS);
         original.transitionTo(TransactionStatus.REVERSED);
+        UUID targetUserId = original.getSenderWallet() != null
+                ? original.getSenderWallet().getUser().getId()
+                : (original.getReceiverWallet() != null ? original.getReceiverWallet().getUser().getId() : null);
         outbox.append("TRANSACTION", savedReversal.getId(), "TransactionReversed",
                 new TransactionReversedEvent(UUID.randomUUID(), savedReversal.getId(), original.getId(),
-                        original.getType().name(), original.getAmount(), request.getReason().trim(), clock.instant()));
+                        targetUserId, original.getType().name(), original.getAmount(),
+                        request.getReason().trim(), clock.instant()));
+        audit.record(actorUserId, AuditAction.REVERSAL, "TRANSACTION", savedReversal.getId(),
+                Map.of("originalTransactionId", original.getId(), "amount", original.getAmount()));
 
         return toResponse(savedReversal);
     }
@@ -314,13 +329,13 @@ public class TransactionService implements ITransaction {
                 new RiskContext(userId, senderWalletId, type, amount, dailySpent, recentCount));
 
         if (!decision.allowed()) {
-            recordFailedTransaction(senderWalletId, type, amount, fee, description, decision.reasonCode());
+            recordFailedTransaction(userId, senderWalletId, type, amount, fee, description, decision.reasonCode());
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "RISK_DENIED: " + decision.reasonCode());
         }
     }
 
-    private void recordFailedTransaction(UUID senderWalletId, TransactionType type,
+    private void recordFailedTransaction(UUID userId, UUID senderWalletId, TransactionType type,
             BigDecimal amount, BigDecimal fee, String description, String reasonCode) {
         requiresNewTemplate.executeWithoutResult(status -> {
             String desc = description == null || description.isBlank()
@@ -329,7 +344,9 @@ public class TransactionService implements ITransaction {
             TransactionEntity failed = buildTransaction(amount, fee, desc, type);
             failed.setSenderWallet(entityManager.getReference(WalletEntity.class, senderWalletId));
             failed.transitionTo(TransactionStatus.FAILED);
-            transactionRepository.saveAndFlush(failed);
+            TransactionEntity saved = transactionRepository.saveAndFlush(failed);
+            audit.record(userId, AuditAction.RISK_DENIED, "TRANSACTION", saved.getId(),
+                    Map.of("reasonCode", reasonCode, "amount", amount));
         });
     }
 

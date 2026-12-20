@@ -6,6 +6,8 @@ import static com.tngtech.archunit.library.dependencies.SlicesRuleDefinition.sli
 
 import org.junit.jupiter.api.DisplayName;
 
+import com.ikhsan.sakuin.audit.controller.AuditAdminController;
+import com.ikhsan.sakuin.audit.service.AuditService;
 import com.ikhsan.sakuin.auth.security.JwtAuthenticationFilter;
 import com.ikhsan.sakuin.auth.service.AuthService;
 import com.ikhsan.sakuin.auth.session.annotation.SessionActivity;
@@ -17,6 +19,8 @@ import com.ikhsan.sakuin.ledger.service.LedgerService;
 import com.ikhsan.sakuin.notification.controller.NotificationController;
 import com.ikhsan.sakuin.notification.service.NotificationService;
 import com.ikhsan.sakuin.outbox.service.OutboxService;
+import com.ikhsan.sakuin.reconciliation.controller.ReconciliationAdminController;
+import com.ikhsan.sakuin.reconciliation.service.ReconciliationService;
 import com.ikhsan.sakuin.risk.service.RiskService;
 import com.ikhsan.sakuin.transaction.service.TransactionService;
 import com.ikhsan.sakuin.user.controller.UserController;
@@ -117,6 +121,20 @@ public class ModuleBoundaryTest {
                     .should().dependOnClassesThat().resideInAPackage("com.ikhsan.sakuin.transaction..")
                     .because("Modul notification hanya boleh mendengarkan kontrak event di outbox.event, bukan bergantung ke transaction.");
 
+    @ArchTest
+    public static final ArchRule auditServiceImplementation_shouldNotBeAccessedByOtherModules =
+            noClasses()
+                    .that().resideOutsideOfPackage("..audit..")
+                    .should().dependOnClassesThat().haveFullyQualifiedName(AuditService.class.getName())
+                    .because("Modul lain tidak boleh bergantung pada kelas konkret AuditService; gunakan interface IAudit.");
+
+    @ArchTest
+    public static final ArchRule reconciliationServiceImplementation_shouldNotBeAccessedByOtherModules =
+            noClasses()
+                    .that().resideOutsideOfPackage("..reconciliation..")
+                    .should().dependOnClassesThat().haveFullyQualifiedName(ReconciliationService.class.getName())
+                    .because("Modul lain tidak boleh bergantung pada kelas konkret ReconciliationService; gunakan interface IReconciliation.");
+
     // ── 3. Repo hanya diakses internal modul masing-masing ───────────────────
 
     @ArchTest
@@ -160,6 +178,20 @@ public class ModuleBoundaryTest {
                     .that().resideInAPackage("..notification.repo..")
                     .should().onlyBeAccessed().byAnyPackage("..notification..")
                     .because("Repository notification hanya boleh diakses di dalam modul notification.");
+
+    @ArchTest
+    public static final ArchRule auditRepository_shouldOnlyBeAccessedWithinAuditModule =
+            classes()
+                    .that().resideInAPackage("..audit.repo..")
+                    .should().onlyBeAccessed().byAnyPackage("..audit..")
+                    .because("Repository audit hanya boleh diakses di dalam modul audit.");
+
+    @ArchTest
+    public static final ArchRule reconciliationRepository_shouldOnlyBeAccessedWithinReconciliationModule =
+            classes()
+                    .that().resideInAPackage("..reconciliation.repo..")
+                    .should().onlyBeAccessed().byAnyPackage("..reconciliation..")
+                    .because("Repository reconciliation hanya boleh diakses di dalam modul reconciliation.");
 
     @ArchTest
     public static final ArchRule userRepository_shouldOnlyBeAccessedByUserModuleAndAuth =
@@ -216,6 +248,8 @@ public class ModuleBoundaryTest {
                     .ignoreDependency(UserController.class, SessionActivity.class)
                     .ignoreDependency(WalletController.class, SessionActivity.class)
                     .ignoreDependency(NotificationController.class, SessionActivity.class)
+                    .ignoreDependency(AuditAdminController.class, SessionActivity.class)
+                    .ignoreDependency(ReconciliationAdminController.class, SessionActivity.class)
                     // Pengecualian relasi JPA UserEntity <-> WalletEntity (utang teknis terdokumentasi):
                     .ignoreDependency(UserEntity.class, WalletEntity.class)
                     .because("Tidak boleh ada dependensi melingkar (cyclic dependencies) antar-modul di luar pengecualian yang dicatat.");

@@ -1,6 +1,10 @@
 package com.ikhsan.sakuin.wallet.service;
 
 import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
@@ -12,9 +16,13 @@ import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ikhsan.sakuin.enumerate.EntryDirection;
 import com.ikhsan.sakuin.enumerate.WalletStatus;
+import com.ikhsan.sakuin.ledger.dto.res.StatementLedgerEntry;
 import com.ikhsan.sakuin.ledger.service.ILedger;
 import com.ikhsan.sakuin.user.entity.UserEntity;
+import com.ikhsan.sakuin.wallet.dto.res.StatementResponse;
+import com.ikhsan.sakuin.wallet.dto.res.StatementResponse.StatementEntry;
 import com.ikhsan.sakuin.wallet.dto.res.WalletBalanceResponse;
 import com.ikhsan.sakuin.wallet.dto.res.WalletResponse;
 import com.ikhsan.sakuin.wallet.dto.res.WalletTransferResponse;
@@ -176,6 +184,52 @@ public class WalletService implements IWallet {
                 .createdAt(wallet.getCreatedAt())
                 .updatedAt(wallet.getUpdatedAt())
                 .build();
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public StatementResponse getStatement(UUID userId, LocalDate from, LocalDate to) {
+        if (from == null || to == null) {
+            throw new IllegalArgumentException("parameter from dan to wajib diisi");
+        }
+        if (from.isAfter(to)) {
+            throw new IllegalArgumentException("tanggal from tidak boleh setelah to");
+        }
+        if (ChronoUnit.DAYS.between(from, to) > 92) {
+            throw new IllegalArgumentException("rentang statement maksimal 92 hari");
+        }
+
+        UUID walletId = walletIdOf(userId);
+        ZoneId jakarta = ZoneId.of("Asia/Jakarta");
+        Instant fromInstant = from.atStartOfDay(jakarta).toInstant();
+        Instant toExclusive = to.plusDays(1).atStartOfDay(jakarta).toInstant();
+
+        BigDecimal opening = ledger.balanceBefore(walletId, fromInstant);
+        List<StatementLedgerEntry> rawEntries = ledger.entriesBetween(walletId, fromInstant, toExclusive);
+
+        BigDecimal running = opening;
+        BigDecimal totalCredit = BigDecimal.ZERO;
+        BigDecimal totalDebit = BigDecimal.ZERO;
+        List<StatementEntry> entries = new ArrayList<>(rawEntries.size());
+
+        for (StatementLedgerEntry item : rawEntries) {
+            if (item.direction() == EntryDirection.CREDIT) {
+                running = running.add(item.amount());
+                totalCredit = totalCredit.add(item.amount());
+            } else {
+                running = running.subtract(item.amount());
+                totalDebit = totalDebit.add(item.amount());
+            }
+            entries.add(new StatementEntry(
+                    item.transactionId(),
+                    item.type(),
+                    item.direction().name(),
+                    item.amount(),
+                    running,
+                    item.createdAt()));
+        }
+
+        return new StatementResponse(opening, running, totalCredit, totalDebit, entries);
     }
 
     private BigDecimal totalOut(WalletEntity wallet, BigDecimal amount, BigDecimal fee) {

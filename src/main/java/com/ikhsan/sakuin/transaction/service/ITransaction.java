@@ -19,7 +19,7 @@ public interface ITransaction {
 
     TransactionResponse withdraw(UUID userId, WithdrawRequest request);
 
-    TransactionResponse reverse(UUID transactionId, ReverseRequest request);
+    TransactionResponse reverse(UUID actorUserId, UUID transactionId, ReverseRequest request);
 
     TransactionHistoryResponse getHistory(UUID userId, int limit, String cursor,
             TransactionType type, TransactionStatus status);

@@ -1,5 +1,6 @@
 package com.ikhsan.sakuin.user.service;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -9,6 +10,8 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ikhsan.sakuin.audit.service.IAudit;
+import com.ikhsan.sakuin.enumerate.AuditAction;
 import com.ikhsan.sakuin.user.dto.req.EditRequestDto;
 import com.ikhsan.sakuin.user.dto.res.UserResponse;
 import com.ikhsan.sakuin.user.entity.UserEntity;
@@ -18,9 +21,11 @@ import com.ikhsan.sakuin.user.repo.UserRepository;
 public class UserService implements IUser {
 
     private final UserRepository userRepository;
+    private final IAudit audit;
 
-    public UserService(UserRepository userRepository) {
+    public UserService(UserRepository userRepository, IAudit audit) {
         this.userRepository = userRepository;
+        this.audit = audit;
     }
 
     @Transactional(readOnly = true)
@@ -82,6 +87,7 @@ public class UserService implements IUser {
         }
 
         userRepository.save(user);
+        audit.record(userId, AuditAction.PROFILE_UPDATE, "USER", userId, Map.of("username", user.getUsername()));
 
         return UserResponse.builder()
                 .id(user.getId())

@@ -20,6 +20,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.core.userdetails.UsernameNotFoundException;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ikhsan.sakuin.audit.service.IAudit;
 import com.ikhsan.sakuin.enumerate.Role;
 import com.ikhsan.sakuin.user.dto.req.EditRequestDto;
 import com.ikhsan.sakuin.user.dto.res.UserResponse;
@@ -31,6 +32,9 @@ class UserServiceTest {
 
     @Mock
     private UserRepository userRepository;
+
+    @Mock
+    private IAudit audit;
 
     @InjectMocks
     private UserService userService;

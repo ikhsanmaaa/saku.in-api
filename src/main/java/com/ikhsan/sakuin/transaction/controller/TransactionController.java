@@ -103,7 +103,7 @@ public class TransactionController {
         UUID userId = (UUID) authentication.getPrincipal();
         String key = IdempotencyService.requireValidKey(idempotencyKey);
         IdempotentResult result = idempotencyService.execute(userId, key, "REVERSE:" + transactionId, request,
-                () -> transactionService.reverse(transactionId, request));
+                () -> transactionService.reverse(userId, transactionId, request));
 
         return toResponseEntity(result);
     }

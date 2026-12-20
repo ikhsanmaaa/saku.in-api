@@ -19,6 +19,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ikhsan.sakuin.audit.service.IAudit;
 import com.ikhsan.sakuin.auth.dto.req.LoginRequest;
 import com.ikhsan.sakuin.auth.dto.req.RegisterUserRequest;
 import com.ikhsan.sakuin.auth.dto.res.TokenResponse;
@@ -50,6 +51,9 @@ class AuthServiceTest {
         @Mock
         private IWallet walletService;
 
+        @Mock
+        private IAudit audit;
+
         private AuthService authService;
 
         @BeforeEach
@@ -61,7 +65,8 @@ class AuthServiceTest {
                                 passwordEncoder,
                                 jwtService,
                                 sessionService,
-                                walletService);
+                                walletService,
+                                audit);
         }
 
         @Test

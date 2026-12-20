@@ -1,6 +1,8 @@
 package com.ikhsan.sakuin.ledger.service;
 
 import java.math.BigDecimal;
+import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -10,6 +12,7 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 
 import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
@@ -19,6 +22,7 @@ import com.ikhsan.sakuin.enumerate.EntryDirection;
 import com.ikhsan.sakuin.enumerate.LedgerAccountType;
 import com.ikhsan.sakuin.ledger.dto.req.EntryLine;
 import com.ikhsan.sakuin.ledger.dto.res.PostedEntry;
+import com.ikhsan.sakuin.ledger.dto.res.StatementLedgerEntry;
 import com.ikhsan.sakuin.ledger.entity.LedgerAccountEntity;
 import com.ikhsan.sakuin.ledger.entity.LedgerEntryEntity;
 import com.ikhsan.sakuin.ledger.repo.LedgerAccountRepository;
@@ -32,11 +36,14 @@ public class LedgerService implements ILedger {
 
     private final LedgerAccountRepository ledgerAccountRepository;
     private final LedgerEntryRepository ledgerEntryRepository;
+    private final JdbcTemplate jdbcTemplate;
 
     public LedgerService(LedgerAccountRepository ledgerAccountRepository,
-                         LedgerEntryRepository ledgerEntryRepository) {
+                         LedgerEntryRepository ledgerEntryRepository,
+                         JdbcTemplate jdbcTemplate) {
         this.ledgerAccountRepository = ledgerAccountRepository;
         this.ledgerEntryRepository = ledgerEntryRepository;
+        this.jdbcTemplate = jdbcTemplate;
     }
 
     @Override
@@ -118,6 +125,39 @@ public class LedgerService implements ILedger {
 
         BigDecimal balance = ledgerEntryRepository.sumBalanceByAccountId(account.getId(), EntryDirection.CREDIT);
         return balance == null ? BigDecimal.ZERO : balance;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public BigDecimal balanceBefore(UUID walletId, Instant beforeExclusive) {
+        UUID accountId = walletAccountId(walletId);
+        BigDecimal balance = jdbcTemplate.queryForObject("""
+                SELECT COALESCE(SUM(CASE WHEN direction = 'CREDIT' THEN amount ELSE -amount END), 0)
+                FROM ledger_entry
+                WHERE account_id = ? AND created_at < ?
+                """, BigDecimal.class, accountId, Timestamp.from(beforeExclusive));
+        return balance == null ? BigDecimal.ZERO : balance;
+    }
+
+    @Override
+    @Transactional(readOnly = true)
+    public List<StatementLedgerEntry> entriesBetween(UUID walletId, Instant fromInclusive, Instant toExclusive) {
+        UUID accountId = walletAccountId(walletId);
+        return jdbcTemplate.query("""
+                SELECT le.transaction_id, COALESCE(t.type, 'UNKNOWN') AS tx_type,
+                       le.direction, le.amount, le.created_at
+                FROM ledger_entry le
+                LEFT JOIN transaction t ON t.id = le.transaction_id
+                WHERE le.account_id = ? AND le.created_at >= ? AND le.created_at < ?
+                ORDER BY le.created_at ASC, le.id ASC
+                """,
+                (rs, rowNum) -> new StatementLedgerEntry(
+                        UUID.fromString(rs.getString("transaction_id")),
+                        rs.getString("tx_type"),
+                        EntryDirection.valueOf(rs.getString("direction")),
+                        rs.getBigDecimal("amount"),
+                        rs.getTimestamp("created_at").toInstant()),
+                accountId, Timestamp.from(fromInclusive), Timestamp.from(toExclusive));
     }
 
     private void requirePost(UUID transactionId, List<EntryLine> lines) {

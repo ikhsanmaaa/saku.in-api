@@ -18,6 +18,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 import com.ikhsan.sakuin.notification.dto.res.NotificationResponse;
 import com.ikhsan.sakuin.outbox.event.TransactionCompletedEvent;
+import com.ikhsan.sakuin.outbox.event.TransactionReversedEvent;
 import com.ikhsan.sakuin.outbox.service.OutboxPublisher;
 import com.ikhsan.sakuin.support.PostgresTestBase;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
@@ -54,7 +55,9 @@ class NotificationIntegrationTest extends PostgresTestBase {
         transfer.setAmount(new BigDecimal("30000.00"));
         transactionService.transfer(sender.getId(), transfer);
 
-        outboxPublisher.publishPendingBatch();
+        while (outboxPublisher.publishPendingBatch() > 0) {
+            // drain seluruh pending batch
+        }
 
         List<NotificationResponse> notifications = notificationService.getMyNotifications(receiver.getId());
         assertEquals(1, notifications.size());
@@ -87,5 +90,27 @@ class NotificationIntegrationTest extends PostgresTestBase {
 
         List<NotificationResponse> notifications = notificationService.getMyNotifications(receiver.getId());
         assertEquals(1, notifications.size());
+    }
+
+    @Test
+    @DisplayName("TransactionReversedEvent menghasilkan 1 notifikasi REVERSAL yang idempotent")
+    void reversedEvent_shouldCreateOneReversalNotificationIdempotently() {
+        UserEntity user = newUserWithWallet();
+        TransactionReversedEvent event = new TransactionReversedEvent(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                user.getId(),
+                "TRANSFER",
+                new BigDecimal("30000.00"),
+                "salah kirim",
+                Instant.now());
+
+        notificationEventListener.onTransactionReversed(event);
+        notificationEventListener.onTransactionReversed(event);
+
+        List<NotificationResponse> notifications = notificationService.getMyNotifications(user.getId());
+        assertEquals(1, notifications.size());
+        assertEquals("REVERSAL", notifications.get(0).getType());
     }
 }

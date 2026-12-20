@@ -1,5 +1,6 @@
 package com.ikhsan.sakuin.auth.service;
 
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -9,6 +10,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.ikhsan.sakuin.audit.service.IAudit;
 import com.ikhsan.sakuin.auth.dto.req.ChangePasswordRequest;
 import com.ikhsan.sakuin.auth.dto.req.LoginRequest;
 import com.ikhsan.sakuin.auth.dto.req.RefreshTokenRequest;
@@ -17,6 +19,7 @@ import com.ikhsan.sakuin.auth.dto.res.TokenResponse;
 import com.ikhsan.sakuin.auth.security.JwtService;
 import com.ikhsan.sakuin.auth.session.entity.SessionEntity;
 import com.ikhsan.sakuin.auth.session.service.SessionService;
+import com.ikhsan.sakuin.enumerate.AuditAction;
 import com.ikhsan.sakuin.enumerate.Role;
 import com.ikhsan.sakuin.user.dto.res.UserResponse;
 import com.ikhsan.sakuin.user.entity.UserEntity;
@@ -31,14 +34,16 @@ public class AuthService implements IAuth {
     private final JwtService jwtService;
     private final SessionService sessionService;
     private final IWallet walletService;
+    private final IAudit audit;
 
     public AuthService(UserRepository userRepository, PasswordEncoder passwordEncoder, JwtService jwtService,
-            SessionService sessionService, IWallet walletService) {
+            SessionService sessionService, IWallet walletService, IAudit audit) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.sessionService = sessionService;
         this.walletService = walletService;
+        this.audit = audit;
     }
 
     @Transactional
@@ -96,6 +101,8 @@ public class AuthService implements IAuth {
         String accessToken = jwtService.generateAccessToken(user.getId(), user.getRole().name(), session.getId());
         String refreshToken = jwtService.generateRefreshToken(user.getId(), session.getId());
 
+        audit.record(user.getId(), AuditAction.LOGIN, "SESSION", session.getId(), Map.of("username", user.getUsername()));
+
         return TokenResponse.builder().accessToken(accessToken)
                 .refreshToken(refreshToken).build();
 
@@ -104,6 +111,7 @@ public class AuthService implements IAuth {
     @Transactional
     public void logout(UUID sessionId) {
         sessionService.revokeSession(sessionId);
+        audit.record(null, AuditAction.LOGOUT, "SESSION", sessionId, null);
     }
 
     @Transactional
@@ -119,6 +127,7 @@ public class AuthService implements IAuth {
             String hashNewPassword = passwordEncoder.encode(request.getNewPassword());
             user.setPassword(hashNewPassword);
             userRepository.save(user);
+            audit.record(userId, AuditAction.PASSWORD_CHANGE, "USER", userId, null);
         } else {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "new password didnt match");
         }
