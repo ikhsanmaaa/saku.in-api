@@ -49,23 +49,13 @@ public class AuthService implements IAuth {
     @Transactional
     public UserResponse register(RegisterUserRequest request) {
 
-        if (userRepository.existsByUsername(request.getUsername())) {
+        if (userRepository.existsByUsername(request.getUsername())
+                || userRepository.existsByEmail(request.getEmail())
+                || (request.getPhoneNumber() != null && !request.getPhoneNumber().isBlank()
+                        && userRepository.existsByPhoneNumber(request.getPhoneNumber()))) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
-                    "username already exists");
-        }
-
-        if (userRepository.existsByEmail(request.getEmail())) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "email already exists");
-        }
-
-        if (request.getPhoneNumber() != null && !request.getPhoneNumber().isBlank()
-                && userRepository.existsByPhoneNumber(request.getPhoneNumber())) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "phone number already exists");
+                    "Data pendaftaran sudah digunakan");
         }
 
         var user = new UserEntity();
@@ -127,6 +117,7 @@ public class AuthService implements IAuth {
             String hashNewPassword = passwordEncoder.encode(request.getNewPassword());
             user.setPassword(hashNewPassword);
             userRepository.save(user);
+            sessionService.revokeAllSessionsByUserId(userId);
             audit.record(userId, AuditAction.PASSWORD_CHANGE, "USER", userId, null);
         } else {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "new password didnt match");

@@ -2,6 +2,7 @@ package com.ikhsan.sakuin.common.filter;
 
 import java.io.IOException;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
 import org.slf4j.MDC;
 import org.springframework.core.Ordered;
@@ -20,14 +21,15 @@ public class RequestCorrelationFilter extends OncePerRequestFilter {
 
     public static final String HEADER_NAME = "X-Request-Id";
     public static final String MDC_KEY = "requestId";
+    private static final Pattern SAFE_REQUEST_ID = Pattern.compile("^[a-zA-Z0-9._-]{1,64}$");
 
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response, FilterChain filterChain)
             throws ServletException, IOException {
-        String requestId = request.getHeader(HEADER_NAME);
-        if (requestId == null || requestId.isBlank()) {
-            requestId = UUID.randomUUID().toString();
-        }
+        String raw = request.getHeader(HEADER_NAME);
+        String requestId = (raw != null && SAFE_REQUEST_ID.matcher(raw).matches())
+                ? raw
+                : UUID.randomUUID().toString();
         MDC.put(MDC_KEY, requestId);
         response.setHeader(HEADER_NAME, requestId);
         try {

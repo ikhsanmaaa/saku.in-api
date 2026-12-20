@@ -23,6 +23,7 @@ import jakarta.servlet.http.HttpServletResponse;
 public class RateLimitFilter extends OncePerRequestFilter {
 
     private static final long WINDOW_MILLIS = 60_000L;
+    private static final int MAX_BUCKETS = 10_000;
 
     private final ConcurrentHashMap<String, Deque<Long>> buckets = new ConcurrentHashMap<>();
     private final Clock clock;
@@ -48,13 +49,17 @@ public class RateLimitFilter extends OncePerRequestFilter {
             return;
         }
 
-        String key = rule.prefix + ":" + resolveKey(request, rule.perUser);
         long now = clock.millis();
+        long cutoff = now - WINDOW_MILLIS;
+        if (buckets.size() > MAX_BUCKETS) {
+            evictExpired(cutoff);
+        }
+
+        String key = rule.prefix + ":" + resolveKey(request, rule.perUser);
         Deque<Long> timestamps = buckets.computeIfAbsent(key, k -> new ArrayDeque<>());
 
         long retryAfterSeconds = 0;
         synchronized (timestamps) {
-            long cutoff = now - WINDOW_MILLIS;
             while (!timestamps.isEmpty() && timestamps.peekFirst() <= cutoff) {
                 timestamps.pollFirst();
             }
@@ -75,6 +80,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void evictExpired(long cutoff) {
+        buckets.entrySet().removeIf(entry -> {
+            Deque<Long> q = entry.getValue();
+            synchronized (q) {
+                while (!q.isEmpty() && q.peekFirst() <= cutoff) {
+                    q.pollFirst();
+                }
+                return q.isEmpty();
+            }
+        });
     }
 
     private Rule matchRule(HttpServletRequest request) {
@@ -100,10 +117,6 @@ public class RateLimitFilter extends OncePerRequestFilter {
             if (auth != null && auth.isAuthenticated() && auth.getPrincipal() != null) {
                 return auth.getPrincipal().toString();
             }
-        }
-        String forwarded = request.getHeader("X-Forwarded-For");
-        if (forwarded != null && !forwarded.isBlank()) {
-            return forwarded.split(",")[0].trim();
         }
         return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";
     }

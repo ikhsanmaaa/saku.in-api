@@ -24,6 +24,6 @@ USER appuser
 EXPOSE 8080
 
 HEALTHCHECK --interval=15s --timeout=5s --start-period=30s --retries=3 \
-  CMD wget -qO- http://localhost:8080/v3/api-docs > /dev/null || exit 1
+  CMD wget -qO- http://localhost:8080/actuator/health > /dev/null || exit 1
 
 ENTRYPOINT ["java", "-jar", "app.jar"]

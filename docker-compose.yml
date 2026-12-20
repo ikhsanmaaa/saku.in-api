@@ -33,7 +33,7 @@ services:
       SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/${POSTGRES_DB:-sakuin-api}
       SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER:-postgres}
       SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:-password}
-      JWT_SECRET: ${JWT_SECRET:-vxAutHKUypyC/XMvDlqWCteVahXdBCsgjy2aJp1u9Iw=}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET wajib diset di .env}
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:8080/actuator/health | grep -q UP || exit 1"]
       interval: 10s
