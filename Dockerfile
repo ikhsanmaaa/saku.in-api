@@ -1,5 +1,5 @@
 # Stage 1: Build application
-FROM maven:3.9.9-eclipse-temurin-17-alpine AS builder
+FROM docker.io/library/maven:3.9.9-eclipse-temurin-17-alpine AS builder
 WORKDIR /build
 
 # Cache maven dependencies
@@ -11,7 +11,7 @@ COPY src ./src
 RUN mvn clean package -DskipTests -B
 
 # Stage 2: Lean runtime
-FROM eclipse-temurin:17-jre-alpine AS runner
+FROM docker.io/library/eclipse-temurin:17-jre-alpine AS runner
 WORKDIR /app
 
 # Run as non-root user
