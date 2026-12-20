@@ -53,6 +53,8 @@ import com.ikhsan.sakuin.wallet.dto.res.WalletTransferResponse;
 import com.ikhsan.sakuin.wallet.entity.WalletEntity;
 import com.ikhsan.sakuin.wallet.service.IWallet;
 
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
 import jakarta.persistence.EntityManager;
 
 @Service
@@ -72,6 +74,7 @@ public class TransactionService implements ITransaction {
     private final IAudit audit;
     private final Clock clock;
     private final EntityManager entityManager;
+    private final MeterRegistry meterRegistry;
     private final TransactionTemplate requiresNewTemplate;
     private final BigDecimal maxTopupAmount;
     private final BigDecimal transferFee;
@@ -86,6 +89,7 @@ public class TransactionService implements ITransaction {
             IAudit audit,
             Clock clock,
             EntityManager entityManager,
+            MeterRegistry meterRegistry,
             PlatformTransactionManager transactionManager,
             @Value("${transaction.topup.max-amount:10000000}") BigDecimal maxTopupAmount,
             @Value("${transaction.transfer.fee:0}") BigDecimal transferFee,
@@ -99,6 +103,7 @@ public class TransactionService implements ITransaction {
         this.audit = audit;
         this.clock = clock;
         this.entityManager = entityManager;
+        this.meterRegistry = meterRegistry;
         this.requiresNewTemplate = new TransactionTemplate(transactionManager);
         this.requiresNewTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.maxTopupAmount = maxTopupAmount;
@@ -126,48 +131,56 @@ public class TransactionService implements ITransaction {
                 new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TOPUP.name(),
                         null, userId, amount, clock.instant()));
         audit.record(userId, AuditAction.TOPUP, "TRANSACTION", saved.getId(), Map.of("amount", amount));
+        meterRegistry.counter("transactions.completed", "type", "TOPUP").increment();
         return toResponse(saved);
     }
 
     @Override
     @Transactional
     public TransactionResponse transfer(UUID senderUserId, TransferRequest request) {
-        BigDecimal amount = requireValidTransferAmount(request);
+        Timer.Sample sample = Timer.start(meterRegistry);
+        try {
+            BigDecimal amount = requireValidTransferAmount(request);
 
-        UserResponse receiver = userService.getUserByUsername(request.getReceiverUsername());
-        if (receiver.getId().equals(senderUserId)) {
-            throw new IllegalArgumentException("tidak bisa transfer ke wallet sendiri");
+            UserResponse receiver = userService.getUserByUsername(request.getReceiverUsername());
+            if (receiver.getId().equals(senderUserId)) {
+                throw new IllegalArgumentException("tidak bisa transfer ke wallet sendiri");
+            }
+
+            WalletTransferResponse wallets = walletService.lockAndTransfer(senderUserId, receiver.getId(), amount,
+                    transferFee);
+
+            evaluateRiskOrFail(senderUserId, wallets.getSenderWalletId(), TransactionType.TRANSFER,
+                    amount, transferFee, request.getDescription());
+
+            TransactionEntity tx = buildTransaction(amount, transferFee, request.getDescription(),
+                    TransactionType.TRANSFER);
+            tx.setSenderWallet(entityManager.getReference(WalletEntity.class, wallets.getSenderWalletId()));
+            tx.setReceiverWallet(entityManager.getReference(WalletEntity.class, wallets.getReceiverWalletId()));
+            TransactionEntity saved = transactionRepository.saveAndFlush(tx);
+
+            List<EntryLine> lines = new ArrayList<>();
+            lines.add(new EntryLine(ledger.walletAccountId(wallets.getSenderWalletId()), EntryDirection.DEBIT,
+                    amount.add(transferFee)));
+            lines.add(new EntryLine(ledger.walletAccountId(wallets.getReceiverWalletId()), EntryDirection.CREDIT, amount));
+            if (transferFee.signum() > 0) {
+                lines.add(new EntryLine(ledger.systemAccountId(LedgerAccountType.SYSTEM_FEE), EntryDirection.CREDIT,
+                        transferFee));
+            }
+
+            ledger.post(saved.getId(), lines);
+
+            saved.transitionTo(TransactionStatus.SUCCESS);
+            outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
+                    new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TRANSFER.name(),
+                            senderUserId, receiver.getId(), amount, clock.instant()));
+            audit.record(senderUserId, AuditAction.TRANSFER, "TRANSACTION", saved.getId(),
+                    Map.of("amount", amount, "receiverUserId", receiver.getId()));
+            meterRegistry.counter("transactions.completed", "type", "TRANSFER").increment();
+            return toResponse(saved);
+        } finally {
+            sample.stop(meterRegistry.timer("transfer.duration"));
         }
-
-        WalletTransferResponse wallets = walletService.lockAndTransfer(senderUserId, receiver.getId(), amount,
-                transferFee);
-
-        evaluateRiskOrFail(senderUserId, wallets.getSenderWalletId(), TransactionType.TRANSFER,
-                amount, transferFee, request.getDescription());
-
-        TransactionEntity tx = buildTransaction(amount, transferFee, request.getDescription(), TransactionType.TRANSFER);
-        tx.setSenderWallet(entityManager.getReference(WalletEntity.class, wallets.getSenderWalletId()));
-        tx.setReceiverWallet(entityManager.getReference(WalletEntity.class, wallets.getReceiverWalletId()));
-        TransactionEntity saved = transactionRepository.saveAndFlush(tx);
-
-        List<EntryLine> lines = new ArrayList<>();
-        lines.add(new EntryLine(ledger.walletAccountId(wallets.getSenderWalletId()), EntryDirection.DEBIT,
-                amount.add(transferFee)));
-        lines.add(new EntryLine(ledger.walletAccountId(wallets.getReceiverWalletId()), EntryDirection.CREDIT, amount));
-        if (transferFee.signum() > 0) {
-            lines.add(new EntryLine(ledger.systemAccountId(LedgerAccountType.SYSTEM_FEE), EntryDirection.CREDIT,
-                    transferFee));
-        }
-
-        ledger.post(saved.getId(), lines);
-
-        saved.transitionTo(TransactionStatus.SUCCESS);
-        outbox.append("TRANSACTION", saved.getId(), "TransactionCompleted",
-                new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.TRANSFER.name(),
-                        senderUserId, receiver.getId(), amount, clock.instant()));
-        audit.record(senderUserId, AuditAction.TRANSFER, "TRANSACTION", saved.getId(),
-                Map.of("amount", amount, "receiverUserId", receiver.getId()));
-        return toResponse(saved);
     }
 
     @Override
@@ -194,6 +207,7 @@ public class TransactionService implements ITransaction {
                 new TransactionCompletedEvent(UUID.randomUUID(), saved.getId(), TransactionType.WITHDRAW.name(),
                         userId, null, amount, clock.instant()));
         audit.record(userId, AuditAction.WITHDRAW, "TRANSACTION", saved.getId(), Map.of("amount", amount));
+        meterRegistry.counter("transactions.completed", "type", "WITHDRAW").increment();
         return toResponse(saved);
     }
 
@@ -329,6 +343,7 @@ public class TransactionService implements ITransaction {
                 new RiskContext(userId, senderWalletId, type, amount, dailySpent, recentCount));
 
         if (!decision.allowed()) {
+            meterRegistry.counter("transactions.denied", "reason", decision.reasonCode()).increment();
             recordFailedTransaction(userId, senderWalletId, type, amount, fee, description, decision.reasonCode());
             throw new ResponseStatusException(HttpStatus.UNPROCESSABLE_ENTITY,
                     "RISK_DENIED: " + decision.reasonCode());

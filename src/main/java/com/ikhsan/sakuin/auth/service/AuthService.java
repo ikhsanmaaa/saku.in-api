@@ -158,9 +158,17 @@ public class AuthService implements IAuth {
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "user not found!"));
 
-        String accessToken = jwtService.generateAccessToken(user.getId(), user.getRole().name(), sessionId);
+        // ADJ-08: rotasi refresh token — revoke sesi lama dan terbitkan sesi baru
+        sessionService.revokeSession(sessionId);
+        SessionEntity rotatedSession = sessionService.createSession(user);
 
-        return TokenResponse.builder().accessToken(accessToken).build();
+        String accessToken = jwtService.generateAccessToken(user.getId(), user.getRole().name(), rotatedSession.getId());
+        String newRefreshToken = jwtService.generateRefreshToken(user.getId(), rotatedSession.getId());
+
+        return TokenResponse.builder()
+                .accessToken(accessToken)
+                .refreshToken(newRefreshToken)
+                .build();
 
     }
 }

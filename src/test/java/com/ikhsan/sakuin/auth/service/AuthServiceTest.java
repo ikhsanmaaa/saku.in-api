@@ -261,11 +261,20 @@ class AuthServiceTest {
                 when(userRepository.findById(userId))
                                 .thenReturn(Optional.of(user));
 
+                UUID rotatedSessionId = UUID.randomUUID();
+                SessionEntity rotatedSession = new SessionEntity();
+                rotatedSession.setId(rotatedSessionId);
+                when(sessionService.createSession(user))
+                                .thenReturn(rotatedSession);
+
                 when(jwtService.generateAccessToken(
                                 userId,
                                 "USER",
-                                sessionId))
+                                rotatedSessionId))
                                 .thenReturn(newAccessToken);
+
+                when(jwtService.generateRefreshToken(userId, rotatedSessionId))
+                                .thenReturn("rotated-refresh-token");
 
                 // Act
                 TokenResponse response = authService.refresh(request);
@@ -276,6 +285,9 @@ class AuthServiceTest {
                 assertEquals(
                                 newAccessToken,
                                 response.getAccessToken());
+                assertEquals("rotated-refresh-token", response.getRefreshToken());
+                verify(sessionService).revokeSession(sessionId);
+                verify(sessionService).createSession(user);
 
                 verify(jwtService)
                                 .isValid(refreshToken);
@@ -293,7 +305,7 @@ class AuthServiceTest {
                                 .generateAccessToken(
                                                 userId,
                                                 "USER",
-                                                sessionId);
+                                                rotatedSessionId);
         }
 
         @Test

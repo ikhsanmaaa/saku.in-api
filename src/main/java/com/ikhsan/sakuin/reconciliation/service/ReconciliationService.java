@@ -24,6 +24,8 @@ import com.ikhsan.sakuin.reconciliation.entity.ReconciliationRunEntity;
 import com.ikhsan.sakuin.reconciliation.repo.ReconciliationIssueRepository;
 import com.ikhsan.sakuin.reconciliation.repo.ReconciliationRunRepository;
 
+import io.micrometer.core.instrument.MeterRegistry;
+
 @Service
 public class ReconciliationService implements IReconciliation {
 
@@ -34,17 +36,20 @@ public class ReconciliationService implements IReconciliation {
     private final JdbcTemplate jdbcTemplate;
     private final IAudit audit;
     private final Clock clock;
+    private final MeterRegistry meterRegistry;
 
     public ReconciliationService(ReconciliationRunRepository runRepository,
             ReconciliationIssueRepository issueRepository,
             JdbcTemplate jdbcTemplate,
             IAudit audit,
-            Clock clock) {
+            Clock clock,
+            MeterRegistry meterRegistry) {
         this.runRepository = runRepository;
         this.issueRepository = issueRepository;
         this.jdbcTemplate = jdbcTemplate;
         this.audit = audit;
         this.clock = clock;
+        this.meterRegistry = meterRegistry;
     }
 
     @Scheduled(cron = "${reconciliation.cron:0 0 2 * * *}", zone = "Asia/Jakarta")
@@ -131,6 +136,7 @@ public class ReconciliationService implements IReconciliation {
 
         if (!issues.isEmpty()) {
             issueRepository.saveAll(issues);
+            meterRegistry.counter("reconciliation.issues").increment(issues.size());
             log.warn("Rekonsiliasi {} menemukan {} selisih/isu!", savedRun.getId(), issues.size());
         }
 
