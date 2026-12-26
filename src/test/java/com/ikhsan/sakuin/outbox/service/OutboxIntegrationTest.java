@@ -20,8 +20,10 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.web.server.ResponseStatusException;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.ikhsan.sakuin.enumerate.OutboxStatus;
 import com.ikhsan.sakuin.outbox.entity.OutboxEntity;
+import com.ikhsan.sakuin.outbox.event.TransactionCompletedEvent;
 import com.ikhsan.sakuin.outbox.repo.OutboxRepository;
 import com.ikhsan.sakuin.support.PostgresTestBase;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
@@ -40,6 +42,9 @@ class OutboxIntegrationTest extends PostgresTestBase {
 
     @Autowired
     private OutboxPublisher outboxPublisher;
+
+    @Autowired
+    private ObjectMapper objectMapper;
 
     @Test
     @DisplayName("Transaksi sukses menulis outbox PENDING lalu OutboxPublisher mengubahnya ke PUBLISHED")
@@ -127,5 +132,55 @@ class OutboxIntegrationTest extends PostgresTestBase {
 
         int totalPublished = f1.get() + f2.get();
         assertEquals(totalEvents, totalPublished, "setiap event harus dipublish tepat satu kali");
+    }
+
+    @Test
+    @DisplayName("BE-001: Poison-pill RuntimeException di listener tidak membatalkan event valid lain dan tetap menaikkan attempts hingga FAILED")
+    void poisonPillListenerFailure_shouldNotRollbackBatchAndShouldMarkFailed() throws Exception {
+        // Drain sisa pending event
+        outboxPublisher.publishPendingBatch();
+
+        // 1) Poison-pill event: receiverUserId tidak ada di tabel users -> memicu FK RuntimeException di NotificationEventListener
+        TransactionCompletedEvent poisonEvent = new TransactionCompletedEvent(
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                "TRANSFER",
+                UUID.randomUUID(),
+                UUID.randomUUID(),
+                new BigDecimal("10000.00"),
+                Instant.now());
+        OutboxEntity poison = new OutboxEntity();
+        poison.setAggregateType("TRANSACTION");
+        poison.setAggregateId(poisonEvent.transactionId());
+        poison.setEventType("TransactionCompleted");
+        poison.setPayload(objectMapper.writeValueAsString(poisonEvent));
+        poison.setStatus(OutboxStatus.PENDING);
+        poison.setCreatedAt(Instant.now().minusSeconds(10));
+        OutboxEntity savedPoison = outboxRepository.saveAndFlush(poison);
+
+        // 2) Event valid pada batch yang sama
+        UserEntity validUser = newUserWithWallet();
+        TopupRequest req = new TopupRequest();
+        req.setAmount(new BigDecimal("15000.00"));
+        TransactionResponse validTx = transactionService.topUp(validUser.getId(), req);
+        OutboxEntity validOutbox = outboxRepository.findByAggregateId(validTx.getId()).get(0);
+
+        int publishedFirst = outboxPublisher.publishPendingBatch();
+        assertEquals(1, publishedFirst, "event valid tetap harus ter-publish meski poison-pill gagal");
+
+        OutboxEntity validAfter = outboxRepository.findById(validOutbox.getId()).orElseThrow();
+        assertEquals(OutboxStatus.PUBLISHED, validAfter.getStatus());
+
+        OutboxEntity poisonAfterFirst = outboxRepository.findById(savedPoison.getId()).orElseThrow();
+        assertEquals(1, poisonAfterFirst.getAttempts());
+        assertEquals(OutboxStatus.PENDING, poisonAfterFirst.getStatus());
+
+        for (int i = 0; i < 4; i++) {
+            outboxPublisher.publishPendingBatch();
+        }
+
+        OutboxEntity poisonFinal = outboxRepository.findById(savedPoison.getId()).orElseThrow();
+        assertEquals(5, poisonFinal.getAttempts());
+        assertEquals(OutboxStatus.FAILED, poisonFinal.getStatus());
     }
 }

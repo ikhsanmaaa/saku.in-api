@@ -91,4 +91,79 @@ class RateLimitAndCorrelationFilterTest {
         assertNotNull(header);
         assertEquals(36, header.length());
     }
+
+    @Test
+    @DisplayName("BE-004: trustProxy=true memakai hop paling kanan X-Forwarded-For dan tidak bisa di-spoof prefix")
+    void rateLimit_shouldUseRightmostForwardedIp_whenTrustProxyEnabled() throws Exception {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-26T02:00:00Z"), ZoneOffset.UTC);
+        RateLimitFilter filter = new RateLimitFilter(fixedClock, true, true, 10_000);
+
+        for (int i = 1; i <= 5; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/login");
+            req.setRemoteAddr("172.18.0.2"); // IP reverse proxy Nginx
+            req.addHeader("X-Forwarded-For", "198.51.100." + i + ", 203.0.113.10");
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertEquals(200, res.getStatus());
+        }
+
+        // Attacker mengganti spoofed prefix tapi real client IP (paling kanan) tetap 203.0.113.10 -> 429
+        MockHttpServletRequest sixthSameClient = new MockHttpServletRequest("POST", "/api/auth/login");
+        sixthSameClient.setRemoteAddr("172.18.0.2");
+        sixthSameClient.addHeader("X-Forwarded-For", "198.51.100.99, 203.0.113.10");
+        MockHttpServletResponse sixthRes = new MockHttpServletResponse();
+        filter.doFilter(sixthSameClient, sixthRes, new MockFilterChain());
+        assertEquals(429, sixthRes.getStatus());
+
+        // Client berbeda di balik Nginx yang sama tetap lolos -> 200
+        MockHttpServletRequest otherClient = new MockHttpServletRequest("POST", "/api/auth/login");
+        otherClient.setRemoteAddr("172.18.0.2");
+        otherClient.addHeader("X-Forwarded-For", "203.0.113.20");
+        MockHttpServletResponse otherRes = new MockHttpServletResponse();
+        filter.doFilter(otherClient, otherRes, new MockFilterChain());
+        assertEquals(200, otherRes.getStatus());
+    }
+
+    @Test
+    @DisplayName("BE-004: Endpoint /api/auth/change-password dibatasi 5 req/menit")
+    void rateLimit_shouldLimitChangePasswordAttempts() throws Exception {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-26T02:00:00Z"), ZoneOffset.UTC);
+        RateLimitFilter filter = new RateLimitFilter(fixedClock, true);
+
+        for (int i = 1; i <= 5; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/change-password");
+            req.setRemoteAddr("10.0.0.5");
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertEquals(200, res.getStatus());
+        }
+
+        MockHttpServletRequest sixth = new MockHttpServletRequest("POST", "/api/auth/change-password");
+        sixth.setRemoteAddr("10.0.0.5");
+        MockHttpServletResponse sixthRes = new MockHttpServletResponse();
+        filter.doFilter(sixth, sixthRes, new MockFilterChain());
+        assertEquals(429, sixthRes.getStatus());
+    }
+
+    @Test
+    @DisplayName("BE-004: Map bucket tidak tumbuh melewati maxBuckets saat flood IP baru")
+    void rateLimit_shouldRejectNewKeysWhenBucketCapReached() throws Exception {
+        Clock fixedClock = Clock.fixed(Instant.parse("2026-12-26T02:00:00Z"), ZoneOffset.UTC);
+        RateLimitFilter filter = new RateLimitFilter(fixedClock, true, false, 2);
+
+        for (int i = 1; i <= 2; i++) {
+            MockHttpServletRequest req = new MockHttpServletRequest("POST", "/api/auth/login");
+            req.setRemoteAddr("10.0.0." + i);
+            MockHttpServletResponse res = new MockHttpServletResponse();
+            filter.doFilter(req, res, new MockFilterChain());
+            assertEquals(200, res.getStatus());
+        }
+
+        MockHttpServletRequest thirdIp = new MockHttpServletRequest("POST", "/api/auth/login");
+        thirdIp.setRemoteAddr("10.0.0.3");
+        MockHttpServletResponse thirdRes = new MockHttpServletResponse();
+        filter.doFilter(thirdIp, thirdRes, new MockFilterChain());
+        assertEquals(429, thirdRes.getStatus());
+        assertNotNull(thirdRes.getHeader("Retry-After"));
+    }
 }

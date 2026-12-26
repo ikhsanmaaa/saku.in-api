@@ -1,7 +1,6 @@
 package com.ikhsan.sakuin.user.service;
 
 import java.util.Map;
-import java.util.Objects;
 import java.util.UUID;
 
 import org.springframework.http.HttpStatus;
@@ -74,17 +73,17 @@ public class UserService implements IUser {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "email already exists!");
         }
 
-        if (request.getPhoneNumber() != null && userRepository.existsByPhoneNumberAndIdNot(request.getPhoneNumber(), userId)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "phone number already exists!");
+        if (request.getPhoneNumber() != null) {
+            String normalizedPhone = request.getPhoneNumber().isBlank() ? null : request.getPhoneNumber().trim();
+            if (normalizedPhone != null && userRepository.existsByPhoneNumberAndIdNot(normalizedPhone, userId)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "phone number already exists!");
+            }
+            user.setPhoneNumber(normalizedPhone);
         }
 
         user.setUsername(request.getUsername());
         user.setName(request.getName());
         user.setEmail(request.getEmail());
-
-        if (Objects.nonNull(request.getPhoneNumber())) {
-            user.setPhoneNumber(request.getPhoneNumber());
-        }
 
         userRepository.save(user);
         audit.record(userId, AuditAction.PROFILE_UPDATE, "USER", userId, Map.of("username", user.getUsername()));

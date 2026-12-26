@@ -53,6 +53,7 @@ public class ReconciliationService implements IReconciliation {
     }
 
     @Scheduled(cron = "${reconciliation.cron:0 0 2 * * *}", zone = "Asia/Jakarta")
+    @Transactional
     public void scheduledReconciliation() {
         runReconciliation(null);
     }
@@ -144,6 +145,7 @@ public class ReconciliationService implements IReconciliation {
         savedRun.setIssueCount(issues.size());
         savedRun.setStatus("COMPLETED");
         savedRun.setFinishedAt(clock.instant());
+        runRepository.save(savedRun);
 
         audit.record(actorUserId, AuditAction.RECONCILIATION_RUN, "RECONCILIATION_RUN", savedRun.getId(),
                 Map.of("checkedCount", savedRun.getCheckedCount(), "issueCount", savedRun.getIssueCount()));

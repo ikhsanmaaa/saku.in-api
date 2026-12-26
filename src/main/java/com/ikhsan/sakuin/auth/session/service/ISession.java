@@ -9,6 +9,8 @@ public interface ISession {
 
     public SessionEntity createSession(UserEntity user);
 
+    public SessionEntity rotateSession(UUID sessionId, UserEntity user);
+
     public boolean isSessionValid(UUID sessionId);
 
     public void revokeSession(UUID sessionId);

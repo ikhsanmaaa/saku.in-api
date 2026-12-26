@@ -40,6 +40,29 @@ public class SessionService implements ISession {
         return sessionRepository.save(session);
     }
 
+    @Transactional
+    public SessionEntity rotateSession(UUID sessionId, UserEntity user) {
+        SessionEntity existing = sessionRepository.findByIdForUpdate(sessionId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "session is expired!"));
+
+        if (!isSessionValid(existing)) {
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "session is expired!");
+        }
+
+        Instant now = Instant.now(clock);
+        existing.setRevokedAt(now);
+        sessionRepository.saveAndFlush(existing);
+
+        SessionEntity rotated = new SessionEntity();
+        rotated.setUser(user);
+        rotated.setCreatedAt(now);
+        rotated.setLastActivityAt(now);
+        // Pertahankan absolute timeout sesi awal agar refresh tidak memperpanjang sesi tanpa batas
+        rotated.setExpiresAt(existing.getExpiresAt());
+
+        return sessionRepository.save(rotated);
+    }
+
     @Transactional(readOnly = true)
     public boolean isSessionValid(UUID sessionId) {
         return sessionRepository.findById(sessionId)

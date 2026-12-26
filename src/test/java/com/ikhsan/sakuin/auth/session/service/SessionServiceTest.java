@@ -463,6 +463,55 @@ class SessionServiceTest {
         }
 
         // =========================
+        // ROTATE SESSION (BE-005)
+        // =========================
+
+        @Test
+        void rotateSession_shouldLockRevokeOldAndPreserveOriginalExpiresAt() {
+                UUID sessionId = UUID.randomUUID();
+                UserEntity user = new UserEntity();
+                Instant originalCreatedAt = FIXED_NOW.minusSeconds(20 * 60);
+                Instant originalExpiresAt = originalCreatedAt.plusSeconds(ABSOLUTE_TIMEOUT_SECONDS);
+
+                SessionEntity existing = createSession(
+                                originalCreatedAt,
+                                FIXED_NOW.minusSeconds(5 * 60),
+                                originalExpiresAt);
+
+                when(sessionRepository.findByIdForUpdate(sessionId)).thenReturn(Optional.of(existing));
+                when(sessionRepository.saveAndFlush(existing)).thenReturn(existing);
+                when(sessionRepository.save(any(SessionEntity.class)))
+                                .thenAnswer(invocation -> invocation.getArgument(0));
+
+                SessionEntity rotated = sessionService.rotateSession(sessionId, user);
+
+                assertEquals(FIXED_NOW, existing.getRevokedAt());
+                assertEquals(originalExpiresAt, rotated.getExpiresAt(),
+                                "expiresAt sesi baru harus mempertahankan batas absolute timeout sesi asal");
+                assertEquals(FIXED_NOW, rotated.getCreatedAt());
+                assertEquals(FIXED_NOW, rotated.getLastActivityAt());
+                verify(sessionRepository).findByIdForUpdate(sessionId);
+                verify(sessionRepository).saveAndFlush(existing);
+        }
+
+        @Test
+        void rotateSession_shouldThrowUnauthorized_whenSessionAlreadyRevoked() {
+                UUID sessionId = UUID.randomUUID();
+                SessionEntity existing = createSession(
+                                FIXED_NOW.minusSeconds(10 * 60),
+                                FIXED_NOW.minusSeconds(5 * 60),
+                                FIXED_NOW.plusSeconds(50 * 60));
+                existing.setRevokedAt(FIXED_NOW.minusSeconds(1));
+
+                when(sessionRepository.findByIdForUpdate(sessionId)).thenReturn(Optional.of(existing));
+
+                assertThrows(ResponseStatusException.class,
+                                () -> sessionService.rotateSession(sessionId, new UserEntity()));
+
+                verify(sessionRepository, never()).save(any(SessionEntity.class));
+        }
+
+        // =========================
         // HELPER
         // =========================
 

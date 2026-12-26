@@ -6,6 +6,7 @@ import java.util.ArrayDeque;
 import java.util.Deque;
 import java.util.concurrent.ConcurrentHashMap;
 
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
@@ -23,16 +24,27 @@ import jakarta.servlet.http.HttpServletResponse;
 public class RateLimitFilter extends OncePerRequestFilter {
 
     private static final long WINDOW_MILLIS = 60_000L;
-    private static final int MAX_BUCKETS = 10_000;
+    private static final int DEFAULT_MAX_BUCKETS = 10_000;
 
     private final ConcurrentHashMap<String, Deque<Long>> buckets = new ConcurrentHashMap<>();
     private final Clock clock;
     private final boolean enabled;
+    private final boolean trustProxy;
+    private final int maxBuckets;
 
+    public RateLimitFilter(Clock clock, boolean enabled) {
+        this(clock, enabled, false, DEFAULT_MAX_BUCKETS);
+    }
+
+    @Autowired
     public RateLimitFilter(Clock clock,
-            @Value("${rate-limit.enabled:true}") boolean enabled) {
+            @Value("${rate-limit.enabled:true}") boolean enabled,
+            @Value("${rate-limit.trust-proxy:false}") boolean trustProxy,
+            @Value("${rate-limit.max-buckets:10000}") int maxBuckets) {
         this.clock = clock;
         this.enabled = enabled;
+        this.trustProxy = trustProxy;
+        this.maxBuckets = Math.max(1, maxBuckets);
     }
 
     @Override
@@ -51,11 +63,16 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         long now = clock.millis();
         long cutoff = now - WINDOW_MILLIS;
-        if (buckets.size() > MAX_BUCKETS) {
+        String key = rule.prefix + ":" + resolveKey(request, rule.perUser);
+
+        if (!buckets.containsKey(key) && buckets.size() >= maxBuckets) {
             evictExpired(cutoff);
+            if (buckets.size() >= maxBuckets) {
+                writeTooManyRequests(response, WINDOW_MILLIS / 1000);
+                return;
+            }
         }
 
-        String key = rule.prefix + ":" + resolveKey(request, rule.perUser);
         Deque<Long> timestamps = buckets.computeIfAbsent(key, k -> new ArrayDeque<>());
 
         long retryAfterSeconds = 0;
@@ -72,14 +89,18 @@ public class RateLimitFilter extends OncePerRequestFilter {
         }
 
         if (retryAfterSeconds > 0) {
-            response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
-            response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
-            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            response.getWriter().write("{\"data\":null,\"errors\":\"Terlalu banyak permintaan, coba lagi nanti\"}");
+            writeTooManyRequests(response, retryAfterSeconds);
             return;
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private void writeTooManyRequests(HttpServletResponse response, long retryAfterSeconds) throws IOException {
+        response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
+        response.setHeader("Retry-After", String.valueOf(retryAfterSeconds));
+        response.setContentType(MediaType.APPLICATION_JSON_VALUE);
+        response.getWriter().write("{\"data\":null,\"errors\":\"Terlalu banyak permintaan, coba lagi nanti\"}");
     }
 
     private void evictExpired(long cutoff) {
@@ -105,6 +126,9 @@ public class RateLimitFilter extends OncePerRequestFilter {
         if ("/api/auth/register".equals(path)) {
             return new Rule("register", 3, false);
         }
+        if ("/api/auth/change-password".equals(path)) {
+            return new Rule("change-password", 5, true);
+        }
         if (path != null && path.startsWith("/api/transactions")) {
             return new Rule("tx", 30, true);
         }
@@ -116,6 +140,19 @@ public class RateLimitFilter extends OncePerRequestFilter {
             Authentication auth = SecurityContextHolder.getContext().getAuthentication();
             if (auth != null && auth.isAuthenticated() && auth.getPrincipal() != null) {
                 return auth.getPrincipal().toString();
+            }
+        }
+        if (trustProxy) {
+            String xff = request.getHeader("X-Forwarded-For");
+            if (xff != null && !xff.isBlank()) {
+                // Ambil hop paling kanan yang ditambahkan reverse proxy tepercaya (anti spoofing prefix)
+                String[] parts = xff.split(",");
+                for (int i = parts.length - 1; i >= 0; i--) {
+                    String candidate = parts[i].trim();
+                    if (!candidate.isEmpty()) {
+                        return candidate;
+                    }
+                }
             }
         }
         return request.getRemoteAddr() != null ? request.getRemoteAddr() : "unknown";

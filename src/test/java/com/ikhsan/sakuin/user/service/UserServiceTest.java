@@ -253,4 +253,29 @@ class UserServiceTest {
         verify(userRepository, never()).existsByPhoneNumberAndIdNot(any(), any());
         verify(userRepository).save(user);
     }
+
+    @Test
+    void updateUser_shouldNormalizeBlankPhoneNumberToNull() {
+        UUID userId = UUID.randomUUID();
+        UserEntity user = new UserEntity();
+        user.setId(userId);
+        user.setUsername("username");
+        user.setEmail("email@mail.com");
+        user.setPhoneNumber("08111111111");
+        user.setRole(Role.USER);
+
+        EditRequestDto request = new EditRequestDto("username", "Full Name", "email@mail.com", "   ");
+
+        when(userRepository.findById(userId)).thenReturn(Optional.of(user));
+        when(userRepository.existsByUsernameAndIdNot("username", userId)).thenReturn(false);
+        when(userRepository.existsByEmailAndIdNot("email@mail.com", userId)).thenReturn(false);
+        when(userRepository.save(user)).thenReturn(user);
+
+        UserResponse response = userService.updateUser(userId, request);
+
+        assertEquals(null, response.getPhoneNumber());
+        assertEquals(null, user.getPhoneNumber());
+        verify(userRepository, never()).existsByPhoneNumberAndIdNot(any(), any());
+        verify(userRepository).save(user);
+    }
 }
