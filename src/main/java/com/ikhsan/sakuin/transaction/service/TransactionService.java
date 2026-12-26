@@ -9,8 +9,10 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.springframework.beans.factory.annotation.Value;
@@ -132,7 +134,7 @@ public class TransactionService implements ITransaction {
                         null, userId, amount, clock.instant()));
         audit.record(userId, AuditAction.TOPUP, "TRANSACTION", saved.getId(), Map.of("amount", amount));
         meterRegistry.counter("transactions.completed", "type", "TOPUP").increment();
-        return toResponse(saved);
+        return toResponse(saved, wallet.getWalletId());
     }
 
     @Override
@@ -177,7 +179,7 @@ public class TransactionService implements ITransaction {
             audit.record(senderUserId, AuditAction.TRANSFER, "TRANSACTION", saved.getId(),
                     Map.of("amount", amount, "receiverUserId", receiver.getId()));
             meterRegistry.counter("transactions.completed", "type", "TRANSFER").increment();
-            return toResponse(saved);
+            return toResponse(saved, wallets.getSenderWalletId());
         } finally {
             sample.stop(meterRegistry.timer("transfer.duration"));
         }
@@ -208,7 +210,7 @@ public class TransactionService implements ITransaction {
                         userId, null, amount, clock.instant()));
         audit.record(userId, AuditAction.WITHDRAW, "TRANSACTION", saved.getId(), Map.of("amount", amount));
         meterRegistry.counter("transactions.completed", "type", "WITHDRAW").increment();
-        return toResponse(saved);
+        return toResponse(saved, wallet.getWalletId());
     }
 
     @Override
@@ -218,9 +220,14 @@ public class TransactionService implements ITransaction {
             throw new IllegalArgumentException("transactionId dan reason wajib diisi");
         }
 
-        TransactionEntity original = transactionRepository.findById(transactionId)
+        TransactionEntity original = transactionRepository.findByIdForUpdate(transactionId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "transaksi tidak ditemukan: " + transactionId));
+
+        if (original.getReversalOf() != null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "transaksi reversal tidak dapat di-reverse kembali: " + transactionId);
+        }
 
         if (original.getStatus() != TransactionStatus.SUCCESS || transactionRepository.existsByReversalOf(transactionId)) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
@@ -251,6 +258,9 @@ public class TransactionService implements ITransaction {
 
         TransactionEntity reversal = buildTransaction(
                 original.getAmount(), original.getFee(), request.getReason().trim(), original.getType());
+        // Arah arus dana reversal berlawanan dengan transaksi asal
+        reversal.setSenderWallet(original.getReceiverWallet());
+        reversal.setReceiverWallet(original.getSenderWallet());
         reversal.setReversalOf(original.getId());
         TransactionEntity savedReversal = transactionRepository.saveAndFlush(reversal);
 
@@ -258,17 +268,25 @@ public class TransactionService implements ITransaction {
 
         savedReversal.transitionTo(TransactionStatus.SUCCESS);
         original.transitionTo(TransactionStatus.REVERSED);
-        UUID targetUserId = original.getSenderWallet() != null
-                ? original.getSenderWallet().getUser().getId()
-                : (original.getReceiverWallet() != null ? original.getReceiverWallet().getUser().getId() : null);
-        outbox.append("TRANSACTION", savedReversal.getId(), "TransactionReversed",
-                new TransactionReversedEvent(UUID.randomUUID(), savedReversal.getId(), original.getId(),
-                        targetUserId, original.getType().name(), original.getAmount(),
-                        request.getReason().trim(), clock.instant()));
+
+        Set<UUID> affectedUserIds = new LinkedHashSet<>();
+        if (original.getSenderWallet() != null) {
+            affectedUserIds.add(original.getSenderWallet().getUser().getId());
+        }
+        if (original.getReceiverWallet() != null) {
+            affectedUserIds.add(original.getReceiverWallet().getUser().getId());
+        }
+        Instant occurredAt = clock.instant();
+        for (UUID targetUserId : affectedUserIds) {
+            outbox.append("TRANSACTION", savedReversal.getId(), "TransactionReversed",
+                    new TransactionReversedEvent(UUID.randomUUID(), savedReversal.getId(), original.getId(),
+                            targetUserId, original.getType().name(), original.getAmount(),
+                            request.getReason().trim(), occurredAt));
+        }
         audit.record(actorUserId, AuditAction.REVERSAL, "TRANSACTION", savedReversal.getId(),
                 Map.of("originalTransactionId", original.getId(), "amount", original.getAmount()));
 
-        return toResponse(savedReversal);
+        return toResponse(savedReversal, null);
     }
 
     @Override
@@ -296,7 +314,7 @@ public class TransactionService implements ITransaction {
         List<TransactionEntity> pageItems = hasNext ? rows.subList(0, limit) : rows;
         String nextCursor = hasNext ? encodeCursor(pageItems.get(pageItems.size() - 1)) : null;
 
-        List<TransactionResponse> items = pageItems.stream().map(this::toResponse).toList();
+        List<TransactionResponse> items = pageItems.stream().map(tx -> toResponse(tx, walletId)).toList();
         return new TransactionHistoryResponse(items, nextCursor);
     }
 
@@ -307,7 +325,7 @@ public class TransactionService implements ITransaction {
         TransactionEntity tx = transactionRepository.findByIdAndWallet(transactionId, walletId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND,
                         "transaksi tidak ditemukan: " + transactionId));
-        return toResponse(tx);
+        return toResponse(tx, walletId);
     }
 
     private String encodeCursor(TransactionEntity tx) {
@@ -416,7 +434,17 @@ public class TransactionService implements ITransaction {
         return transaction;
     }
 
-    private TransactionResponse toResponse(TransactionEntity transaction) {
+    private TransactionResponse toResponse(TransactionEntity transaction, UUID viewerWalletId) {
+        UUID senderWalletId = transaction.getSenderWallet() != null ? transaction.getSenderWallet().getId() : null;
+        UUID receiverWalletId = transaction.getReceiverWallet() != null ? transaction.getReceiverWallet().getId() : null;
+        String direction = null;
+        if (viewerWalletId != null) {
+            if (viewerWalletId.equals(receiverWalletId)) {
+                direction = EntryDirection.CREDIT.name();
+            } else if (viewerWalletId.equals(senderWalletId)) {
+                direction = EntryDirection.DEBIT.name();
+            }
+        }
         return TransactionResponse.builder()
                 .id(transaction.getId())
                 .referenceNumber(transaction.getReferenceNumber())
@@ -424,6 +452,9 @@ public class TransactionService implements ITransaction {
                 .status(transaction.getStatus().name())
                 .amount(transaction.getAmount())
                 .fee(transaction.getFee())
+                .senderWalletId(senderWalletId)
+                .receiverWalletId(receiverWalletId)
+                .direction(direction)
                 .reversalOf(transaction.getReversalOf())
                 .createdAt(transaction.getCreatedAt())
                 .build();

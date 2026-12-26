@@ -21,6 +21,7 @@ import com.ikhsan.sakuin.enumerate.TransactionStatus;
 import com.ikhsan.sakuin.enumerate.TransactionType;
 import com.ikhsan.sakuin.support.PostgresTestBase;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
+import com.ikhsan.sakuin.transaction.dto.req.TransferRequest;
 import com.ikhsan.sakuin.transaction.dto.req.WithdrawRequest;
 import com.ikhsan.sakuin.transaction.dto.res.TransactionHistoryResponse;
 import com.ikhsan.sakuin.transaction.dto.res.TransactionResponse;
@@ -91,5 +92,45 @@ class TransactionHistoryIntegrationTest extends PostgresTestBase {
         ResponseStatusException ex = assertThrows(ResponseStatusException.class,
                 () -> transactionService.getById(bob.getId(), topupTx.getId()));
         assertEquals(HttpStatus.NOT_FOUND, ex.getStatusCode());
+    }
+
+    @Test
+    @DisplayName("BE-006: Transfer P2P menampilkan direction DEBIT untuk pengirim dan CREDIT untuk penerima beserta wallet IDs")
+    void getHistoryAndGetById_shouldExposeDirectionAndWalletIds() {
+        UserEntity alice = newUserWithWallet();
+        UserEntity bob = newUserWithWallet();
+        UUID aliceWalletId = walletService.getWalletByUserId(alice.getId()).getId();
+        UUID bobWalletId = walletService.getWalletByUserId(bob.getId()).getId();
+
+        TopupRequest topup = new TopupRequest();
+        topup.setAmount(new BigDecimal("50000.00"));
+        TransactionResponse topupTx = transactionService.topUp(alice.getId(), topup);
+        assertEquals("CREDIT", topupTx.getDirection());
+        assertNull(topupTx.getSenderWalletId());
+        assertEquals(aliceWalletId, topupTx.getReceiverWalletId());
+
+        TransferRequest transfer = new TransferRequest();
+        transfer.setReceiverUsername(bob.getUsername());
+        transfer.setAmount(new BigDecimal("20000.00"));
+        TransactionResponse transferTx = transactionService.transfer(alice.getId(), transfer);
+        assertEquals("DEBIT", transferTx.getDirection());
+        assertEquals(aliceWalletId, transferTx.getSenderWalletId());
+        assertEquals(bobWalletId, transferTx.getReceiverWalletId());
+
+        TransactionResponse aliceDetail = transactionService.getById(alice.getId(), transferTx.getId());
+        assertEquals("DEBIT", aliceDetail.getDirection());
+        assertEquals(aliceWalletId, aliceDetail.getSenderWalletId());
+        assertEquals(bobWalletId, aliceDetail.getReceiverWalletId());
+
+        TransactionResponse bobDetail = transactionService.getById(bob.getId(), transferTx.getId());
+        assertEquals("CREDIT", bobDetail.getDirection());
+        assertEquals(aliceWalletId, bobDetail.getSenderWalletId());
+        assertEquals(bobWalletId, bobDetail.getReceiverWalletId());
+
+        TransactionHistoryResponse bobHistory = transactionService.getHistory(bob.getId(), 10, null, null, null);
+        assertEquals(1, bobHistory.items().size());
+        assertEquals("CREDIT", bobHistory.items().get(0).getDirection());
+        assertEquals(aliceWalletId, bobHistory.items().get(0).getSenderWalletId());
+        assertEquals(bobWalletId, bobHistory.items().get(0).getReceiverWalletId());
     }
 }

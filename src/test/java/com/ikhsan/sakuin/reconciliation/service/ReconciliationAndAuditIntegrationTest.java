@@ -16,6 +16,8 @@ import com.ikhsan.sakuin.audit.dto.res.AuditHistoryResponse;
 import com.ikhsan.sakuin.audit.service.IAudit;
 import com.ikhsan.sakuin.enumerate.AuditAction;
 import com.ikhsan.sakuin.reconciliation.dto.res.ReconciliationRunResponse;
+import com.ikhsan.sakuin.reconciliation.entity.ReconciliationRunEntity;
+import com.ikhsan.sakuin.reconciliation.repo.ReconciliationRunRepository;
 import com.ikhsan.sakuin.support.PostgresTestBase;
 import com.ikhsan.sakuin.transaction.dto.req.TopupRequest;
 import com.ikhsan.sakuin.transaction.dto.req.WithdrawRequest;
@@ -26,6 +28,12 @@ class ReconciliationAndAuditIntegrationTest extends PostgresTestBase {
 
     @Autowired
     private IReconciliation reconciliationService;
+
+    @Autowired
+    private ReconciliationService reconciliationServiceBean;
+
+    @Autowired
+    private ReconciliationRunRepository reconciliationRunRepository;
 
     @Autowired
     private IAudit auditService;
@@ -82,5 +90,23 @@ class ReconciliationAndAuditIntegrationTest extends PostgresTestBase {
         AuditHistoryResponse onlyTopup = auditService.list(user.getId(), AuditAction.TOPUP, 10, null);
         assertEquals(1, onlyTopup.items().size());
         assertEquals("TOPUP", onlyTopup.items().get(0).getAction());
+    }
+
+    @Test
+    @DisplayName("BE-003: scheduledReconciliation menyimpan status COMPLETED, checked_count, dan finished_at ke DB")
+    void scheduledReconciliation_shouldPersistCompletedStatusToDb() {
+        newUserWithWallet();
+        long countBefore = reconciliationRunRepository.count();
+
+        reconciliationServiceBean.scheduledReconciliation();
+
+        assertEquals(countBefore + 1, reconciliationRunRepository.count());
+        ReconciliationRunEntity latest = reconciliationRunRepository.findAll().stream()
+                .max((a, b) -> a.getStartedAt().compareTo(b.getStartedAt()))
+                .orElseThrow();
+
+        assertEquals("COMPLETED", latest.getStatus());
+        assertTrue(latest.getCheckedCount() >= 1);
+        assertNotNull(latest.getFinishedAt());
     }
 }

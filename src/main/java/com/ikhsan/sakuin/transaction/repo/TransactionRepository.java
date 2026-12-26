@@ -9,14 +9,24 @@ import java.util.UUID;
 
 import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.jpa.repository.QueryHints;
 import org.springframework.data.repository.query.Param;
 
 import com.ikhsan.sakuin.enumerate.TransactionStatus;
 import com.ikhsan.sakuin.enumerate.TransactionType;
 import com.ikhsan.sakuin.transaction.entity.TransactionEntity;
 
+import jakarta.persistence.LockModeType;
+import jakarta.persistence.QueryHint;
+
 public interface TransactionRepository extends JpaRepository<TransactionEntity, UUID> {
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT t FROM TransactionEntity t WHERE t.id = :id")
+    @QueryHints(@QueryHint(name = "jakarta.persistence.lock.timeout", value = "3000"))
+    Optional<TransactionEntity> findByIdForUpdate(@Param("id") UUID id);
 
     boolean existsByReversalOf(UUID reversalOf);
 
@@ -26,6 +36,7 @@ public interface TransactionRepository extends JpaRepository<TransactionEntity, 
             where t.senderWallet.id = :walletId
               and t.status = :status
               and t.type in :types
+              and t.reversalOf is null
               and t.createdAt >= :since
             """)
     BigDecimal sumOutgoingAmountSince(@Param("walletId") UUID walletId,
@@ -39,6 +50,7 @@ public interface TransactionRepository extends JpaRepository<TransactionEntity, 
             where t.senderWallet.id = :walletId
               and t.status = :status
               and t.type in :types
+              and t.reversalOf is null
               and t.createdAt >= :since
             """)
     long countOutgoingSince(@Param("walletId") UUID walletId,

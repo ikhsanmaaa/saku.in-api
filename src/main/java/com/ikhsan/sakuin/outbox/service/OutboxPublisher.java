@@ -9,7 +9,10 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -28,6 +31,7 @@ public class OutboxPublisher {
     private final ApplicationEventPublisher eventPublisher;
     private final ObjectMapper objectMapper;
     private final Clock clock;
+    private final TransactionTemplate requiresNewTemplate;
     private final int batchSize;
     private final int maxAttempts;
 
@@ -35,12 +39,15 @@ public class OutboxPublisher {
             ApplicationEventPublisher eventPublisher,
             ObjectMapper objectMapper,
             Clock clock,
+            PlatformTransactionManager transactionManager,
             @Value("${outbox.publisher.batch-size:50}") int batchSize,
             @Value("${outbox.publisher.max-attempts:5}") int maxAttempts) {
         this.repository = repository;
         this.eventPublisher = eventPublisher;
         this.objectMapper = objectMapper;
         this.clock = clock;
+        this.requiresNewTemplate = new TransactionTemplate(transactionManager);
+        this.requiresNewTemplate.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         this.batchSize = batchSize;
         this.maxAttempts = maxAttempts;
     }
@@ -54,7 +61,8 @@ public class OutboxPublisher {
         for (OutboxEntity row : batch) {
             try {
                 Object domainEvent = deserialize(row.getEventType(), row.getPayload());
-                eventPublisher.publishEvent(domainEvent);
+                // Isolasi tiap listener di transaksi baru agar RuntimeException tidak menandai batch rollbackOnly
+                requiresNewTemplate.executeWithoutResult(status -> eventPublisher.publishEvent(domainEvent));
                 row.setStatus(OutboxStatus.PUBLISHED);
                 row.setPublishedAt(clock.instant());
                 published++;

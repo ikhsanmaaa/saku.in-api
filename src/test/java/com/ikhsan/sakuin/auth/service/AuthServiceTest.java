@@ -252,9 +252,6 @@ class AuthServiceTest {
                 when(jwtService.extractSessionId(refreshToken))
                                 .thenReturn(sessionId.toString());
 
-                when(sessionService.isSessionValid(sessionId))
-                                .thenReturn(true);
-
                 when(jwtService.extractSubject(refreshToken))
                                 .thenReturn(userId.toString());
 
@@ -264,7 +261,7 @@ class AuthServiceTest {
                 UUID rotatedSessionId = UUID.randomUUID();
                 SessionEntity rotatedSession = new SessionEntity();
                 rotatedSession.setId(rotatedSessionId);
-                when(sessionService.createSession(user))
+                when(sessionService.rotateSession(sessionId, user))
                                 .thenReturn(rotatedSession);
 
                 when(jwtService.generateAccessToken(
@@ -286,17 +283,13 @@ class AuthServiceTest {
                                 newAccessToken,
                                 response.getAccessToken());
                 assertEquals("rotated-refresh-token", response.getRefreshToken());
-                verify(sessionService).revokeSession(sessionId);
-                verify(sessionService).createSession(user);
+                verify(sessionService).rotateSession(sessionId, user);
 
                 verify(jwtService)
                                 .isValid(refreshToken);
 
                 verify(jwtService)
                                 .isRefreshToken(refreshToken);
-
-                verify(sessionService)
-                                .isSessionValid(sessionId);
 
                 verify(userRepository)
                                 .findById(userId);
@@ -395,7 +388,10 @@ class AuthServiceTest {
         void refresh_shouldThrowUnauthorized_whenSessionIsInvalid() {
 
                 // Arrange
+                UUID userId = UUID.randomUUID();
                 UUID sessionId = UUID.randomUUID();
+                UserEntity user = new UserEntity();
+                user.setId(userId);
 
                 String refreshToken = "valid-refresh-token";
 
@@ -411,8 +407,14 @@ class AuthServiceTest {
                 when(jwtService.extractSessionId(refreshToken))
                                 .thenReturn(sessionId.toString());
 
-                when(sessionService.isSessionValid(sessionId))
-                                .thenReturn(false);
+                when(jwtService.extractSubject(refreshToken))
+                                .thenReturn(userId.toString());
+
+                when(userRepository.findById(userId))
+                                .thenReturn(Optional.of(user));
+
+                when(sessionService.rotateSession(sessionId, user))
+                                .thenThrow(new ResponseStatusException(HttpStatus.UNAUTHORIZED, "session is expired!"));
 
                 // Act & Assert
                 ResponseStatusException exception = assertThrows(
@@ -424,10 +426,7 @@ class AuthServiceTest {
                                 exception.getStatusCode());
 
                 verify(sessionService)
-                                .isSessionValid(sessionId);
-
-                verify(userRepository, never())
-                                .findById(any());
+                                .rotateSession(sessionId, user);
 
                 verify(jwtService, never())
                                 .generateAccessToken(
@@ -457,9 +456,6 @@ class AuthServiceTest {
                 when(jwtService.extractSessionId(refreshToken))
                                 .thenReturn(sessionId.toString());
 
-                when(sessionService.isSessionValid(sessionId))
-                                .thenReturn(true);
-
                 when(jwtService.extractSubject(refreshToken))
                                 .thenReturn(userId.toString());
 
@@ -477,6 +473,9 @@ class AuthServiceTest {
 
                 verify(userRepository)
                                 .findById(userId);
+
+                verify(sessionService, never())
+                                .rotateSession(any(), any());
 
                 verify(jwtService, never())
                                 .generateAccessToken(
@@ -589,6 +588,27 @@ class AuthServiceTest {
 
                 verify(userRepository, never()).save(any(UserEntity.class));
                 verify(walletService, never()).createWallet(any(UserEntity.class));
+        }
+
+        @Test
+        void register_shouldNormalizeBlankPhoneNumberToNull() {
+                RegisterUserRequest request = RegisterUserRequest.builder()
+                                .username("blankphone")
+                                .name("Blank Phone")
+                                .email("blank@mail.com")
+                                .phoneNumber("   ")
+                                .password("Password1")
+                                .build();
+
+                when(userRepository.existsByUsername("blankphone")).thenReturn(false);
+                when(userRepository.existsByEmail("blank@mail.com")).thenReturn(false);
+                when(passwordEncoder.encode("Password1")).thenReturn("encoded-password");
+
+                UserResponse response = authService.register(request);
+
+                assertEquals(null, response.getPhoneNumber());
+                verify(userRepository, never()).existsByPhoneNumber(any());
+                verify(userRepository).save(any(UserEntity.class));
         }
 
 }

@@ -48,11 +48,11 @@ public class AuthService implements IAuth {
 
     @Transactional
     public UserResponse register(RegisterUserRequest request) {
+        String phoneNumber = normalizePhoneNumber(request.getPhoneNumber());
 
         if (userRepository.existsByUsername(request.getUsername())
                 || userRepository.existsByEmail(request.getEmail())
-                || (request.getPhoneNumber() != null && !request.getPhoneNumber().isBlank()
-                        && userRepository.existsByPhoneNumber(request.getPhoneNumber()))) {
+                || (phoneNumber != null && userRepository.existsByPhoneNumber(phoneNumber))) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Data pendaftaran sudah digunakan");
@@ -63,7 +63,7 @@ public class AuthService implements IAuth {
         user.setUsername(request.getUsername());
         user.setName(request.getName());
         user.setEmail(request.getEmail());
-        user.setPhoneNumber(request.getPhoneNumber());
+        user.setPhoneNumber(phoneNumber);
         user.setRole(Role.USER);
         user.setPassword(passwordEncoder.encode(request.getPassword()));
 
@@ -139,19 +139,13 @@ public class AuthService implements IAuth {
         }
 
         UUID sessionId = UUID.fromString(jwtService.extractSessionId(refreshToken));
-
-        if (!sessionService.isSessionValid(sessionId)) {
-            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "session is expired!");
-        }
-
         UUID userId = UUID.fromString(jwtService.extractSubject(refreshToken));
 
         UserEntity user = userRepository.findById(userId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.UNAUTHORIZED, "user not found!"));
 
-        // ADJ-08: rotasi refresh token — revoke sesi lama dan terbitkan sesi baru
-        sessionService.revokeSession(sessionId);
-        SessionEntity rotatedSession = sessionService.createSession(user);
+        // ADJ-08 & BE-005: lock baris sesi FOR UPDATE, revoke sesi lama, dan pertahankan absolute timeout
+        SessionEntity rotatedSession = sessionService.rotateSession(sessionId, user);
 
         String accessToken = jwtService.generateAccessToken(user.getId(), user.getRole().name(), rotatedSession.getId());
         String newRefreshToken = jwtService.generateRefreshToken(user.getId(), rotatedSession.getId());
@@ -161,5 +155,12 @@ public class AuthService implements IAuth {
                 .refreshToken(newRefreshToken)
                 .build();
 
+    }
+
+    private String normalizePhoneNumber(String phoneNumber) {
+        if (phoneNumber == null || phoneNumber.isBlank()) {
+            return null;
+        }
+        return phoneNumber.trim();
     }
 }
